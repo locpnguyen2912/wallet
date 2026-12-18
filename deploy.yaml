@@ -1,0 +1,14 @@
+# nexxo-fp: 0027e4be
+services:
+  db:
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD for deployment}
+  api:
+    restart: unless-stopped
+    environment:
+      SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD for deployment}
+      SPRINGDOC_API_DOCS_ENABLED: "false"
+      SPRINGDOC_SWAGGER_UI_ENABLED: "false"
+  web:
+    restart: unless-stopped

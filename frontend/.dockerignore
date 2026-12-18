@@ -1,0 +1,4 @@
+# nexxo-fp: 07cacf1d
+node_modules
+dist
+.env*
