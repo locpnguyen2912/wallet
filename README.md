@@ -15,13 +15,14 @@ Open [Wallet](http://localhost:8080). Register two accounts with distinct email 
 
 ## API
 
-[Swagger UI](http://localhost:8080/swagger-ui/index.html) and [OpenAPI JSON](http://localhost:8080/v3/api-docs) are exposed locally. Set the X-Wallet authorization value to `1` and supply HTTP Basic credentials for protected routes. Every /api request requires the custom header. Except for form login, request bodies use JSON and money uses integer USD cents.
+[Swagger UI](http://localhost:8080/swagger-ui/index.html) and [OpenAPI JSON](http://localhost:8080/v3/api-docs) are exposed locally. Set the X-Wallet authorization value to `1` and paste the accessToken from POST /api/login into the Bearer authorization field for protected routes. Every /api request requires the custom header. Request bodies use JSON and money uses integer USD cents.
 
 | Method and path | Body or query | Success |
 | --- | --- | --- |
 | POST /api/register | `{"email":"a@example.org","password":"example-only"}` | 201, no body |
-| POST /api/login | Form-encoded email and password | 204 with session cookie |
-| POST /api/logout | No fields required | 204 invalidates the current session |
+| POST /api/login | JSON email and password | 200 with accessToken, expiresIn and refresh cookie |
+| POST /api/refresh | Refresh cookie | 200 with new JWT and rotated cookie |
+| POST /api/logout | No fields required | 204 revokes this refresh family and clears the cookie |
 | GET /api/wallet | — | 200 with id, email and balance |
 | POST /api/transfers | `{"recipientEmail":"b@example.org","amount":1234}` and UUID Idempotency-Key header | 200 with transfer receipt |
 | GET /api/transactions?page=0 | Zero-based page | 200 with up to 20 newest receipts |
@@ -34,7 +35,7 @@ Invalid inputs including self-transfers or amounts outside 1–100,000,000 cents
 
 [Design and ownership](DESIGN.md) records the pre-implementation contracts. Nginx serves the Vite build (React, TypeScript and Tailwind) and proxies same-origin API traffic. One Java 17 Spring Boot process shares one PostgreSQL 16 database across three domains. This keeps posting and registration atomic without distributed transactions.
 
-- **auth** normalizes emails, hashes passwords using Argon2id and registers a user, account and grant in one transaction. Spring Security accepts Basic authentication for API clients. Browser login creates a server-side session using an HttpOnly, SameSite=Strict cookie. Sessions expire after 30 minutes of inactivity or an API restart. The UI sends expectedSenderId to reject transfers from stale tabs after an account switch. Use TLS outside localhost. A mandatory custom header and no cross-origin permission protect browser writes.
+- **auth** normalizes emails, hashes passwords using Argon2id and registers a user, account and grant in one transaction. Spring Security validates HS256 Bearer JWTs without an HTTP session. The UI sends expectedSenderId to reject transfers from stale tabs after an account switch. Use TLS outside localhost. A mandatory custom header and no cross-origin permission protect browser writes.
 - **wallet** derives the sender from the authenticated identity. It reads account and history projections with parameterized JDBC queries. Offset pagination is simple but concurrent activity can shift items between pages.
 - **ledger** locks both accounts through Spring Data JPA in deterministic UUID order. At PostgreSQL READ COMMITTED the sender lock serializes competing spends. After acquiring both locks the service checks previous requests before checking funds. A sender/key uniqueness constraint adds a second guard. Only treasury can be negative.
 - **Storage** uses Flyway migrations. A transfer insert triggers paired negative and positive entries of equal magnitude. Triggers block rewrites and truncation. JPA balance updates and JDBC journal inserts commit together or roll back together. Stored balances make reads inexpensive but depend on all writes going through the ledger. Reconcile with the query below, which should return no rows. Privileged database administrators can bypass triggers.
@@ -45,6 +46,14 @@ FROM accounts a LEFT JOIN entries e ON e.account_id = a.id
 GROUP BY a.id HAVING a.balance <> coalesce(sum(e.amount), 0);
 ```
 
+## Token lifecycle
+
+The frontend keeps the 15-minute access JWT in memory. Login issues a random 256-bit refresh token in an HttpOnly SameSite=Strict cookie scoped to /api. Reloading or receiving a 401 triggers rotation. The UI serializes cookie changes across tabs using Web Locks on localhost or HTTPS and retries a payment with its original idempotency key.
+
+Each login starts a separate seven-day window. PostgreSQL stores SHA-256 digests and spent markers. Rotation locks the family, consumes the current token and inserts its successor atomically. Replaying a spent token revokes that family, including the successor. Losing a rotation response can therefore require signing in again. Expired families are removed at login. Logout and replay stop renewal. An already issued JWT remains valid until expiry. No access-token denylist is maintained.
+
+Local startup generates a temporary signing key. Restarting invalidates outstanding JWTs, and valid refresh cookies can obtain new ones. The deployment override enables Secure cookies and requires a shared signing key.
+
 ## Development and verification
 
 Use JDK 17, Maven 3.9, Node 22 and Docker. Run `mvn verify` for JUnit 5 and Mockito tests plus real PostgreSQL integration tests via Testcontainers. Docker needs permission to start containers and pull images. Coverage includes authentication, validation, transfers, insufficient funds, balancing, rollback, retries and racing spends. For just the isolated unit suite run `mvn -Dtest=LedgerServiceTest test`.
@@ -53,7 +62,7 @@ For separate development servers provide PostgreSQL at jdbc:postgresql://localho
 
 ## Single-host deployment
 
-On a host with a TLS reverse proxy targeting 127.0.0.1:8080, supply a strong DB_PASSWORD from a secret manager **before the first database initialization**. Changing the environment later does not rotate a persisted PostgreSQL password. Deploy a reviewed revision after CI passes.
+On a host with a TLS reverse proxy targeting 127.0.0.1:8080, supply JWT_SECRET (32 random bytes encoded as standard Base64) and a strong DB_PASSWORD from a secret manager **before the first database initialization**. Changing the environment later does not rotate a persisted PostgreSQL password. Deploy a reviewed revision after CI passes.
 
 ```sh
 docker compose -f compose.yaml -f deploy.yaml up --build -d --wait

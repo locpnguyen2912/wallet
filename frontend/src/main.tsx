@@ -9,23 +9,61 @@ type Transfer = { id: string; senderId: string; recipientId: string; amount: num
 type Session = { wallet: Wallet }
 const money = (amount: number) => (amount / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })
 
+let access = ""
+let pending: Promise<void> | undefined
+const tabs = new BroadcastChannel("wallet-auth")
+function clearAuth() {
+  access = ""
+  window.dispatchEvent(new Event("wallet-expired"))
+}
+tabs.onmessage = clearAuth
+
+async function changeAuth(action: "login" | "refresh" | "logout", credentials?: object) {
+  // Serialize cookie rotation across tabs in this browser profile.
+  await navigator.locks.request("wallet-auth", async () => {
+    const result = await fetch("/api/" + action, {
+      method: "POST",
+      headers: { "X-Wallet": "1", "Content-Type": "application/json" },
+      body: JSON.stringify(credentials),
+    })
+    if (!result.ok) {
+      if (action === "refresh" && result.status === 401) clearAuth()
+      throw new Error(action === "login" ? "Check your email and password." : "Could not renew login.")
+    }
+    access = action === "logout" ? "" : (await result.json()).accessToken
+    if (action !== "refresh") tabs.postMessage("changed")
+  })
+}
+
+function renew() {
+  pending ??= changeAuth("refresh").finally(() => { pending = undefined })
+  return pending
+}
+
 async function api<T>(path: string, body?: object, key?: string): Promise<T> {
-  const form = body instanceof URLSearchParams
-  const result = await fetch("/api/" + path, {
+  const protectedRoute = path !== "register"
+  const send = () => fetch("/api/" + path, {
     method: body ? "POST" : "GET",
     headers: {
       "X-Wallet": "1",
-      ...(body && !form && { "Content-Type": "application/json" }),
+      ...(protectedRoute && { Authorization: "Bearer " + access }),
+      ...(body && { "Content-Type": "application/json" }),
       ...(key && { "Idempotency-Key": key }),
     },
-    body: form ? body : JSON.stringify(body),
+    body: JSON.stringify(body),
   })
-  if (!result.ok) {
-    if (result.status === 401 && path !== "login") window.dispatchEvent(new Event("wallet-expired"))
-    const error = await result.json().catch(() => null)
-    throw new Error(error?.message || (result.status === 401 ? "Check your email and password." : "Request failed. Try again."))
+  const initial = access
+  let result = await send()
+  if (protectedRoute && result.status === 401 && access) {
+    if (access === initial) await renew()
+    result = await send()
+    if (result.status === 401) clearAuth()
   }
-  return result.status === 201 || result.status === 204 ? undefined as T : result.json()
+  if (!result.ok) {
+    const error = await result.json().catch(() => null)
+    throw new Error(error?.message || "Request failed. Try again.")
+  }
+  return result.status === 201 ? undefined as T : result.json()
 }
 
 function Waves() {
@@ -55,7 +93,7 @@ function Access({ enter }: { enter: (session: Session) => void }) {
         await api("register", {email, password})
         setSignup(false)
       }
-      await api("login", new URLSearchParams({email, password}))
+      await changeAuth("login", {email, password})
       enter({ wallet: await api<Wallet>("wallet") })
     } catch (e) { setError((e as Error).message) }
     finally { setBusy(false) }
@@ -195,12 +233,12 @@ function App() {
   useEffect(() => {
     const clear = () => setSession(undefined)
     window.addEventListener("wallet-expired", clear)
-    api<Wallet>("wallet").then(wallet => setSession({wallet})).catch(clear).finally(() => setLoading(false))
+    renew().then(() => api<Wallet>("wallet")).then(wallet => setSession({wallet})).catch(clear).finally(() => setLoading(false))
     return () => window.removeEventListener("wallet-expired", clear)
   }, [])
   async function logout() {
     try {
-      await api("logout", {})
+      await changeAuth("logout")
       setSession(undefined)
     } catch {
       window.alert("Unable to confirm sign out. Check your connection and try again.")
