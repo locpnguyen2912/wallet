@@ -13,6 +13,8 @@ class RefreshToken {
     @JoinColumn(name = "family_id", updatable = false)
     private RefreshFamily family;
 
+    // Earlier releases marked retired tokens as spent. Never accept them again.
+    @Column(updatable = false)
     private boolean spent;
 
     protected RefreshToken() {}
@@ -20,11 +22,5 @@ class RefreshToken {
     RefreshToken(byte[] digest, RefreshFamily family) {
         this.digest = digest;
         this.family = family;
-    }
-
-    boolean consume() {
-        if (spent) return false;
-        spent = true;
-        return true;
     }
 }

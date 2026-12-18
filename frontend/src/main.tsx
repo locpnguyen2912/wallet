@@ -21,7 +21,7 @@ function clearAuth() {
 tabs.onmessage = clearAuth
 
 async function changeAuth(action: "login" | "refresh" | "logout", credentials?: object) {
-  // Serialize cookie rotation across tabs in this browser profile.
+  // Coordinate refresh with sign-in and sign-out across tabs.
   await navigator.locks.request("wallet-auth", async () => {
     const result = await fetch("/api/" + action, {
       method: "POST",

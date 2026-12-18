@@ -152,11 +152,11 @@ class WalletIntegrationTest {
     }
 
     @Test
-    void rolledBackRotationLeavesOriginalRefreshTokenUsable() throws Exception {
+    void rolledBackLogoutLeavesRefreshTokenUsable() throws Exception {
         register(sender);
         Cookie original = login(sender).getResponse().getCookie("wallet_refresh");
         transactions.executeWithoutResult(status -> {
-            assertTrue(refreshTokens.rotate(original.getValue()).isPresent());
+            refreshTokens.revoke(original.getValue());
             entityManager.flush();
             status.setRollbackOnly();
         });
@@ -164,7 +164,7 @@ class WalletIntegrationTest {
     }
 
     @Test
-    void rotationReplayAndIndependentLogout() throws Exception {
+    void reusableRefreshTokenHasFixedExpiryAndIndependentLogout() throws Exception {
         register(sender);
         var chrome = login(sender);
         var edge = login(sender);
@@ -174,23 +174,29 @@ class WalletIntegrationTest {
         mvc.perform(get("/api/wallet").cookie(first).header("X-Wallet", "1"))
                 .andExpect(status().isUnauthorized());
         mvc.perform(post("/api/refresh").cookie(first)).andExpect(status().isForbidden());
-        Cookie next = refresh(first).andExpect(status().isOk()).andReturn()
-                .getResponse().getCookie("wallet_refresh");
-        assertNotEquals(first.getValue(), next.getValue());
-        refresh(first).andExpect(status().isUnauthorized());
-        refresh(next).andExpect(status().isUnauthorized());
+        String expiryQuery = "select f.expiresAt from RefreshToken t join t.family f where t.digest = ?1";
+        var hash = java.security.MessageDigest.getInstance("SHA-256")
+                .digest(first.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8));
+        var expiry = scalar(expiryQuery, java.time.Instant.class, hash);
+        assertTrue(first.getMaxAge() >= 604790 && first.getMaxAge() <= 604800);
+        var renewed = refresh(first).andExpect(status().isOk())
+                .andExpect(header().doesNotExist("Set-Cookie")).andReturn();
+        assertNotEquals(bearer(chrome), bearer(renewed));
+        refresh(first).andExpect(status().isOk()).andExpect(header().doesNotExist("Set-Cookie"));
+        assertEquals(expiry, scalar(expiryQuery, java.time.Instant.class, hash));
         var active = refresh(other).andExpect(status().isOk()).andReturn();
         mvc.perform(get("/api/wallet").header("Authorization", bearer(active)).header("X-Wallet", "1"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.email").value(sender));
-        Cookie last = active.getResponse().getCookie("wallet_refresh");
+        Cookie last = other;
         mvc.perform(post("/api/logout").cookie(last)).andExpect(status().isForbidden());
         mvc.perform(post("/api/logout").cookie(last).header("X-Wallet", "1"))
                 .andExpect(status().isNoContent()).andExpect(cookie().maxAge("wallet_refresh", 0));
         refresh(last).andExpect(status().isUnauthorized());
+        refresh(first).andExpect(status().isOk());
     }
 
     @Test
-    void racingRefreshCannotIssueTwoSuccessors() throws Exception {
+    void concurrentRefreshKeepsOriginalCookieValid() throws Exception {
         register(sender);
         Cookie original = login(sender).getResponse().getCookie("wallet_refresh");
         var start = new CyclicBarrier(2);
@@ -202,14 +208,23 @@ class WalletIntegrationTest {
             };
             var one = pool.submit(attempt);
             var two = pool.submit(attempt);
-            var responses = List.of(one.get(20, SECONDS).getResponse(), two.get(20, SECONDS).getResponse());
-            assertEquals(List.of(200, 401), responses.stream().map(r -> r.getStatus()).sorted().toList());
-            var successor = responses.stream().filter(r -> r.getStatus() == 200)
-                    .findFirst().orElseThrow().getCookie("wallet_refresh");
-            refresh(successor).andExpect(status().isUnauthorized());
+            for (var response : List.of(one.get(20, SECONDS), two.get(20, SECONDS))) {
+                assertEquals(200, response.getResponse().getStatus());
+                assertNull(response.getResponse().getCookie("wallet_refresh"));
+            }
+            refresh(original).andExpect(status().isOk());
         } finally {
             pool.shutdownNow();
         }
+    }
+
+    @Test
+    void retiredTokensFromEarlierReleasesRemainInvalid() throws Exception {
+        register(sender);
+        var original = login(sender).getResponse().getCookie("wallet_refresh");
+        mutate("update RefreshToken t set t.spent=true where t.family.id in "
+                + "(select f.id from RefreshFamily f where f.owner.email=?1)", sender);
+        refresh(original).andExpect(status().isUnauthorized());
     }
 
     @Test

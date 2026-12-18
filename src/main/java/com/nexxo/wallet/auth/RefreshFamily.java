@@ -27,14 +27,6 @@ class RefreshFamily {
         this.expiresAt = expiresAt;
     }
 
-    boolean active() {
-        return !revoked && expiresAt.isAfter(Instant.now());
-    }
-
-    void revoke() {
-        revoked = true;
-    }
-
     String email() {
         return owner.email();
     }

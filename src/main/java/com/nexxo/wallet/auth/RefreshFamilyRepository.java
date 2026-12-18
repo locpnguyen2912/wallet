@@ -1,7 +1,6 @@
 // nexxo-fp: 519d920c
 package com.nexxo.wallet.auth;
 
-import jakarta.persistence.LockModeType;
 import java.time.Instant;
 import java.util.Optional;
 import java.util.UUID;
@@ -11,12 +10,18 @@ import org.springframework.data.repository.Repository;
 interface RefreshFamilyRepository extends Repository<RefreshFamily, UUID> {
     RefreshFamily save(RefreshFamily family);
 
-    @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
-            select f from RefreshFamily f
-            where f.id = (select t.family.id from RefreshToken t where t.digest = :digest)
+            select f.owner.email from RefreshToken t join t.family f
+            where t.digest = :digest and t.spent = false and f.revoked = false and f.expiresAt > :now
             """)
-    Optional<RefreshFamily> lockByDigest(byte[] digest);
+    Optional<String> activeEmail(byte[] digest, Instant now);
+
+    @Modifying
+    @Query("""
+            update RefreshFamily f set f.revoked = true
+            where f.id = (select t.family.id from RefreshToken t where t.digest = :digest and t.spent = false)
+            """)
+    void revoke(byte[] digest);
 
     @Modifying(flushAutomatically = true)
     @Query("delete from RefreshFamily f where f.expiresAt <= :now")

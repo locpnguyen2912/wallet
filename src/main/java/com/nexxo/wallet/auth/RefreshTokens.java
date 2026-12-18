@@ -34,25 +34,14 @@ public class RefreshTokens {
         return issue(families.save(new RefreshFamily(owner, now.plus(Duration.ofDays(7)))));
     }
 
-    public Optional<Grant> rotate(String raw) {
-        if (raw == null) return Optional.empty();
-        byte[] hash = digest(raw);
-        return families.lockByDigest(hash).filter(RefreshFamily::active).flatMap(family -> {
-            // Read spent only after acquiring the family lock, including after a concurrent rotation.
-            var token = entities.find(RefreshToken.class, hash);
-            if (!token.consume()) {
-                family.revoke();
-                // Return normally so revocation commits before the HTTP 401.
-                return Optional.empty();
-            }
-            // Hibernate normally inserts before updating. Free the unique active slot first.
-            entities.flush();
-            return Optional.of(issue(family));
-        });
+    @Transactional(readOnly = true)
+    public Optional<String> authenticate(String raw) {
+        if (raw == null || raw.isBlank()) return Optional.empty();
+        return families.activeEmail(digest(raw), Instant.now());
     }
 
     public void revoke(String raw) {
-        if (raw != null) families.lockByDigest(digest(raw)).ifPresent(RefreshFamily::revoke);
+        if (raw != null) families.revoke(digest(raw));
     }
 
     private Grant issue(RefreshFamily family) {

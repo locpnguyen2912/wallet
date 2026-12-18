@@ -42,7 +42,10 @@ public class TokenController {
         try {
             var user = manager.authenticate(UsernamePasswordAuthenticationToken.unauthenticated(
                     login.email(), login.password()));
-            return issue(tokens.start(user.getName(), old));
+            var grant = tokens.start(user.getName(), old);
+            return ResponseEntity.ok().cacheControl(CacheControl.noStore())
+                    .header(HttpHeaders.SET_COOKIE, cookie(grant.raw(), Duration.between(Instant.now(), grant.expiry())))
+                    .body(issue(grant.email()));
         } catch (AuthenticationException ex) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials");
         }
@@ -50,8 +53,10 @@ public class TokenController {
 
     @PostMapping("/refresh")
     ResponseEntity<Access> refresh(@CookieValue(name="wallet_refresh", required=false) String raw) {
-        return tokens.rotate(raw).map(this::issue).orElseGet(() -> ResponseEntity.status(401)
-                .header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO)).build());
+        return tokens.authenticate(raw)
+                .map(email -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(issue(email)))
+                .orElseGet(() -> ResponseEntity.status(401)
+                        .header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO)).build());
     }
 
     @PostMapping("/logout")
@@ -60,16 +65,14 @@ public class TokenController {
         return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO)).build();
     }
 
-    private ResponseEntity<Access> issue(RefreshTokens.Grant grant) {
+    private Access issue(String email) {
         Instant now = Instant.now();
         var claims = JwtClaimsSet.builder().issuer("wallet").audience(List.of("wallet-api"))
-                .subject(grant.email()).id(UUID.randomUUID().toString())
+                .subject(email).id(UUID.randomUUID().toString())
                 .issuedAt(now).expiresAt(now.plusSeconds(900)).build();
         var header = JwsHeader.with(MacAlgorithm.HS256).build();
         String access = encoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();
-        return ResponseEntity.ok().cacheControl(CacheControl.noStore())
-                .header(HttpHeaders.SET_COOKIE, cookie(grant.raw(), Duration.between(now, grant.expiry())))
-                .body(new Access(access, 900));
+        return new Access(access, 900);
     }
 
     private String cookie(String raw, Duration life) {
