@@ -11,15 +11,17 @@ Install Docker with Compose v2 and use Linux containers. From the directory cont
 docker compose up --build -d --wait
 ```
 
-Open [Wallet](http://localhost:8080). Register two accounts with distinct email addresses and passwords of 10–100 characters. Send $12.34 from one to the other and check for balances of $87.66 and $112.34. Refreshing requires signing in again. Use `docker compose logs api` to investigate startup failures. Stop with `docker compose down`. PostgreSQL retains its named volume. Set `WALLET_PORT` before launch if 8080 is busy.
+Open [Wallet](http://localhost:8080). Register two accounts with distinct email addresses and passwords of 10–100 characters. Send $12.34 from one to the other and check for balances of $87.66 and $112.34. Reloading restores the browser session. Use separate browser profiles or Chrome and Edge for two simultaneous accounts. Tabs in one profile share a cookie. Use `docker compose logs api` to investigate startup failures. Stop with `docker compose down`. PostgreSQL retains its named volume. Set `WALLET_PORT` before launch if 8080 is busy.
 
 ## API
 
-[Swagger UI](http://localhost:8080/swagger-ui/index.html) and [OpenAPI JSON](http://localhost:8080/v3/api-docs) are exposed locally. Set the X-Wallet authorization value to `1` and supply HTTP Basic credentials for protected routes. Every /api request requires the custom header. Bodies use JSON and money uses integer USD cents.
+[Swagger UI](http://localhost:8080/swagger-ui/index.html) and [OpenAPI JSON](http://localhost:8080/v3/api-docs) are exposed locally. Set the X-Wallet authorization value to `1` and supply HTTP Basic credentials for protected routes. Every /api request requires the custom header. Except for form login, request bodies use JSON and money uses integer USD cents.
 
 | Method and path | Body or query | Success |
 | --- | --- | --- |
 | POST /api/register | `{"email":"a@example.org","password":"example-only"}` | 201, no body |
+| POST /api/login | Form-encoded email and password | 204 with session cookie |
+| POST /api/logout | No fields required | 204 invalidates the current session |
 | GET /api/wallet | — | 200 with id, email and balance |
 | POST /api/transfers | `{"recipientEmail":"b@example.org","amount":1234}` and UUID Idempotency-Key header | 200 with transfer receipt |
 | GET /api/transactions?page=0 | Zero-based page | 200 with up to 20 newest receipts |
@@ -32,7 +34,7 @@ Invalid inputs including self-transfers or amounts outside 1–100,000,000 cents
 
 [Design and ownership](DESIGN.md) records the pre-implementation contracts. Nginx serves the Vite build (React, TypeScript and Tailwind) and proxies same-origin API traffic. One Java 17 Spring Boot process shares one PostgreSQL 16 database across three domains. This keeps posting and registration atomic without distributed transactions.
 
-- **auth** normalizes emails, hashes passwords using Argon2id and registers a user, account and grant in one transaction. Stateless Spring Security authenticates each protected request. The client keeps credentials in memory. Basic authentication incurs password hashing on each request and requires TLS outside localhost. A mandatory custom header and no cross-origin permission protect browser writes.
+- **auth** normalizes emails, hashes passwords using Argon2id and registers a user, account and grant in one transaction. Spring Security accepts Basic authentication for API clients. Browser login creates a server-side session using an HttpOnly, SameSite=Strict cookie. Sessions expire after 30 minutes of inactivity or an API restart. The UI sends expectedSenderId to reject transfers from stale tabs after an account switch. Use TLS outside localhost. A mandatory custom header and no cross-origin permission protect browser writes.
 - **wallet** derives the sender from the authenticated identity. It reads account and history projections with parameterized JDBC queries. Offset pagination is simple but concurrent activity can shift items between pages.
 - **ledger** locks both accounts through Spring Data JPA in deterministic UUID order. At PostgreSQL READ COMMITTED the sender lock serializes competing spends. After acquiring both locks the service checks previous requests before checking funds. A sender/key uniqueness constraint adds a second guard. Only treasury can be negative.
 - **Storage** uses Flyway migrations. A transfer insert triggers paired negative and positive entries of equal magnitude. Triggers block rewrites and truncation. JPA balance updates and JDBC journal inserts commit together or roll back together. Stored balances make reads inexpensive but depend on all writes going through the ledger. Reconcile with the query below, which should return no rows. Privileged database administrators can bypass triggers.

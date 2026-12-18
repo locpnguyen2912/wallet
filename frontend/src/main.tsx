@@ -6,25 +6,26 @@ import "./style.css"
 
 type Wallet = { id: string; email: string; balance: number }
 type Transfer = { id: string; senderId: string; recipientId: string; amount: number; createdAt: string }
-type Session = { wallet: Wallet; authorization: string }
+type Session = { wallet: Wallet }
 const money = (amount: number) => (amount / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })
 
-async function api<T>(path: string, authorization = "", body?: object, key?: string): Promise<T> {
+async function api<T>(path: string, body?: object, key?: string): Promise<T> {
+  const form = body instanceof URLSearchParams
   const result = await fetch("/api/" + path, {
     method: body ? "POST" : "GET",
     headers: {
       "X-Wallet": "1",
-      ...(authorization && { Authorization: authorization }),
-      ...(body && { "Content-Type": "application/json" }),
+      ...(body && !form && { "Content-Type": "application/json" }),
       ...(key && { "Idempotency-Key": key }),
     },
-    body: JSON.stringify(body),
+    body: form ? body : JSON.stringify(body),
   })
   if (!result.ok) {
+    if (result.status === 401 && path !== "login") window.dispatchEvent(new Event("wallet-expired"))
     const error = await result.json().catch(() => null)
     throw new Error(error?.message || (result.status === 401 ? "Check your email and password." : "Request failed. Try again."))
   }
-  return result.status === 201 ? undefined as T : result.json()
+  return result.status === 201 || result.status === 204 ? undefined as T : result.json()
 }
 
 function Waves() {
@@ -47,15 +48,15 @@ function Access({ enter }: { enter: (session: Session) => void }) {
     const data = new FormData(event.currentTarget)
     const email = String(data.get("email")).trim().toLowerCase()
     const password = String(data.get("password"))
-    const authorization = "Basic " + btoa(String.fromCharCode(...new TextEncoder().encode(email + ":" + password)))
     setBusy(true)
     setError("")
     try {
       if (signup) {
-        await api("register", "", {email, password})
+        await api("register", {email, password})
         setSignup(false)
       }
-      enter({ authorization, wallet: await api<Wallet>("wallet", authorization) })
+      await api("login", new URLSearchParams({email, password}))
+      enter({ wallet: await api<Wallet>("wallet") })
     } catch (e) { setError((e as Error).message) }
     finally { setBusy(false) }
   }
@@ -84,7 +85,6 @@ function Access({ enter }: { enter: (session: Session) => void }) {
 }
 
 function Dashboard({ session, logout }: {session: Session; logout: () => void}) {
-  const {authorization} = session
   const [wallet, setWallet] = useState(session.wallet)
   const [rows, setRows] = useState<Transfer[]>([])
   const [page, setPage] = useState(0)
@@ -98,8 +98,8 @@ function Dashboard({ session, logout }: {session: Session; logout: () => void}) 
     setError("")
     try {
       const [updated, history] = await Promise.all([
-        api<Wallet>("wallet", authorization),
-        api<Transfer[]>("transactions?page=" + next, authorization)
+        api<Wallet>("wallet"),
+        api<Transfer[]>("transactions?page=" + next)
       ])
       setWallet(updated)
       setRows(history)
@@ -123,12 +123,12 @@ function Dashboard({ session, logout }: {session: Session; logout: () => void}) 
       return
     }
     setBusy(true)
-    const payload = {recipientEmail, amount}
+    const payload = {recipientEmail, amount, expectedSenderId: wallet.id}
     const signature = JSON.stringify(payload)
     try {
       const key = attempts.current.get(signature) ?? crypto.randomUUID()
       attempts.current.set(signature, key)
-      await api<Transfer>("transfers", authorization, payload, key)
+      await api<Transfer>("transfers", payload, key)
       attempts.current.delete(signature)
       setNotice(`Sent ${money(amount)} to ${recipientEmail}.`)
       form.reset()
@@ -191,7 +191,23 @@ function Dashboard({ session, logout }: {session: Session; logout: () => void}) 
 
 function App() {
   const [session, setSession] = useState<Session>()
-  return session ? <Dashboard session={session} logout={() => setSession(undefined)}/> : <Access enter={setSession}/>
+  const [loading, setLoading] = useState(true)
+  useEffect(() => {
+    const clear = () => setSession(undefined)
+    window.addEventListener("wallet-expired", clear)
+    api<Wallet>("wallet").then(wallet => setSession({wallet})).catch(clear).finally(() => setLoading(false))
+    return () => window.removeEventListener("wallet-expired", clear)
+  }, [])
+  async function logout() {
+    try {
+      await api("logout", {})
+      setSession(undefined)
+    } catch {
+      window.alert("Unable to confirm sign out. Check your connection and try again.")
+    }
+  }
+  if (loading) return <main className="p-8">Loading wallet…</main>
+  return session ? <Dashboard session={session} logout={logout}/> : <Access enter={setSession}/>
 }
 
 createRoot(document.getElementById("root")!).render(<App/>)
