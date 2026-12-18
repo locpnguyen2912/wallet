@@ -31,7 +31,7 @@ public class RefreshTokens {
         tokens.deleteExpired(now);
         revoke(old);
         var owner = users.findByEmail(email).orElseThrow();
-        Instant expiry = now.plus(Duration.ofDays(7));
+        Instant expiry = now.plus(Duration.ofHours(8));
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
         String raw = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);

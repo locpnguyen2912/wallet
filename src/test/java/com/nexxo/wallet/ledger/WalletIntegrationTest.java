@@ -166,7 +166,9 @@ class WalletIntegrationTest {
     @Test
     void reusableRefreshTokenHasFixedExpiryAndIndependentLogout() throws Exception {
         register(sender);
+        var earliestExpiry = java.time.Instant.now().plusSeconds(28_800).truncatedTo(java.time.temporal.ChronoUnit.MICROS);
         var chrome = login(sender);
+        var latestExpiry = java.time.Instant.now().plusSeconds(28_800);
         var edge = login(sender);
         Cookie first = chrome.getResponse().getCookie("wallet_refresh");
         Cookie other = edge.getResponse().getCookie("wallet_refresh");
@@ -178,7 +180,9 @@ class WalletIntegrationTest {
         var hash = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(first.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var expiry = scalar(expiryQuery, java.time.Instant.class, hash);
-        assertTrue(first.getMaxAge() >= 604790 && first.getMaxAge() <= 604800);
+        assertFalse(expiry.isBefore(earliestExpiry));
+        assertFalse(expiry.isAfter(latestExpiry));
+        assertTrue(first.getMaxAge() >= 28_790 && first.getMaxAge() <= 28_800);
         var renewed = refresh(first).andExpect(status().isOk())
                 .andExpect(header().doesNotExist("Set-Cookie")).andReturn();
         assertNotEquals(bearer(chrome), bearer(renewed));

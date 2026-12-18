@@ -51,7 +51,7 @@ erDiagram
 | `accounts` | A customer account shares its owner's UUID and cannot go negative. The ownerless treasury uses the all-zero UUID. |
 | `transfers` | Each transfer has two distinct accounts and a positive amount. The pair `(sender_id, request_key)` is unique. |
 | `entries` | Each transfer has exactly two entries with opposite signs. The primary key is `(transfer_id, account_id)`. |
-| `refresh_tokens` | Each login stores a SHA-256 digest as its primary key, the user ID and a fixed seven-day expiry. Logout deletes that row. |
+| `refresh_tokens` | Each login stores a SHA-256 digest as its primary key, the user ID and a fixed eight-hour expiry. Logout deletes that row. |
 
 The [ledger migration](src/main/resources/db/migration/V1__ledger.sql) defines the constraints and triggers. The [refresh migration](src/main/resources/db/migration/V2__refresh_tokens.sql) defines token storage. Flyway applies both before the application serves requests.
 
@@ -119,7 +119,7 @@ sequenceDiagram
     participant DB as PostgreSQL
     UI->>API: POST /api/login with email and password
     API->>API: Authenticate through Spring Security and Argon2id
-    API->>R: Start a seven-day login
+    API->>R: Start an eight-hour login
     R->>DB: Store digest, user ID and expiry
     API-->>UI: Access JWT and HttpOnly refresh cookie
     Note over UI,API: Reload or expired access JWT
@@ -137,7 +137,7 @@ sequenceDiagram
     API-->>UI: 204 and clear cookie
 ```
 
-[RefreshTokens](src/main/java/com/nexxo/wallet/auth/RefreshTokens.java) creates one random 256-bit token at login. Successful refreshes are read-only. They never replace the cookie or extend the seven-day window. Separate browsers can log out independently.
+[RefreshTokens](src/main/java/com/nexxo/wallet/auth/RefreshTokens.java) creates one random 256-bit token at login. Successful refreshes are read-only. They never replace the cookie or extend the eight-hour window. Separate browsers can log out independently.
 
 **Trade-off.** Concurrent refreshes and retries can reuse the same cookie. Anyone who obtains a copy can also reuse it until logout or expiry. Only a hash is stored in PostgreSQL. The cookie uses HttpOnly and SameSite=Strict, with Secure enabled on Railway. Logout blocks renewal immediately, while issued access JWTs remain valid until expiry.
 

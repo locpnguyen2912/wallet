@@ -53,9 +53,15 @@ GROUP BY a.id HAVING a.balance <> coalesce(sum(e.amount), 0);
 
 The frontend keeps the 15-minute access JWT in memory. Login issues a random 256-bit refresh token in an HttpOnly SameSite=Strict cookie scoped to /api. Reloading or receiving a 401 on a protected route triggers a request for a new access JWT. The UI serializes cookie changes across tabs using Web Locks on localhost or HTTPS and retries a payment with its original idempotency key.
 
-The refresh cookie stays fixed for seven days from login. PostgreSQL stores its SHA-256 digest, user ID and expiry in `refresh_tokens`. A successful refresh leaves the cookie and original expiration unchanged. This allows concurrent requests and retries, but a copied refresh token remains usable until logout or expiry. Logout deletes only the matching row. Already-issued access JWTs remain valid for the rest of their 15-minute lifetime.
+The refresh cookie stays fixed for eight hours from login. PostgreSQL stores its SHA-256 digest, user ID and expiry in `refresh_tokens`. A successful refresh leaves the cookie and original expiration unchanged. This allows concurrent requests and retries, but a copied refresh token remains usable until logout or expiry. Logout deletes only the matching row. Already-issued access JWTs remain valid for the rest of their 15-minute lifetime.
 
 Local startup generates a temporary signing key. Restarting invalidates outstanding JWTs, and valid refresh cookies can obtain new ones. The deployment override enables Secure cookies and requires a shared signing key.
+
+## Known limitations and future improvements
+
+There is no idle timeout. A browser left unattended can refresh for up to eight hours from login. An access JWT issued just before the cutoff can remain valid for up to 15 more minutes. For production, consider server-side inactivity checks, refresh token rotation and additional verification for sensitive transfers.
+
+Flyway V3 shortens existing seven-day tokens to eight hours from their original login. Older logins must sign in again when their access JWT expires.
 
 ## Development and verification
 
@@ -79,6 +85,6 @@ The override requires the password, enables restart policies and disables public
 
 ## Human input and agent work
 
-The requester supplied the assignment, technology choices, starter workspace and AGENTS.md rules. The requester reported a browser login issue, chose stateless access JWTs and requested a fixed seven-day refresh cookie, and connected Railway for deployment. The coordinator scheduled six roles in overlapping waves with a maximum of three concurrent subagents. Each role records its own work and checks in [agent-log](agent-log). CI instructions describe intended checks and do not certify a passing run.
+The requester supplied the assignment, technology choices, starter workspace and AGENTS.md rules. The requester reported a browser login issue, chose stateless access JWTs and requested a fixed eight-hour refresh cookie, and connected Railway for deployment. The coordinator scheduled six roles in overlapping waves with a maximum of three concurrent subagents. Each role records its own work and checks in [agent-log](agent-log). CI instructions describe intended checks and do not certify a passing run.
 
 [MIT license](LICENSE.md).
