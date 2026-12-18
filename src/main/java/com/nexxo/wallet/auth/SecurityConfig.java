@@ -15,7 +15,7 @@ import org.springframework.security.crypto.argon2.Argon2PasswordEncoder;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.security.web.AuthenticationEntryPoint;
 import org.springframework.security.web.SecurityFilterChain;
-import org.springframework.security.web.authentication.www.BasicAuthenticationFilter;
+import org.springframework.security.web.authentication.logout.LogoutFilter;
 import org.springframework.web.filter.GenericFilterBean;
 import org.springframework.security.web.util.matcher.AntPathRequestMatcher;
 import jakarta.servlet.*;
@@ -63,13 +63,20 @@ public class SecurityConfig {
             }
         };
         return http.csrf(csrf -> csrf.disable())
-                .addFilterBefore(headerCheck, BasicAuthenticationFilter.class)
-                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .addFilterBefore(headerCheck, LogoutFilter.class)
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
                 .requestCache(cache -> cache.disable())
+                .formLogin(login -> login.loginProcessingUrl("/api/login")
+                        .usernameParameter("email")
+                        .successHandler((req, res, auth) -> res.setStatus(204))
+                        .failureHandler((req, res, failure) -> error(res, 401, "Invalid credentials")))
+                .logout(logout -> logout.logoutRequestMatcher(new AntPathRequestMatcher("/api/logout", "POST"))
+                        .deleteCookies("JSESSIONID")
+                        .logoutSuccessHandler((req, res, auth) -> res.setStatus(204)))
                 .httpBasic(basic -> basic.authenticationEntryPoint(unauthorized))
                 .exceptionHandling(errors -> errors.authenticationEntryPoint(unauthorized))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.POST, "/api/register").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/register", "/api/login").permitAll()
                         .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**",
                                 "/actuator/health", "/error").permitAll()
                         .requestMatchers("/api/**").authenticated()

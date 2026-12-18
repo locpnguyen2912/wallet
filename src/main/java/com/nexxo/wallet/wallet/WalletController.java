@@ -29,6 +29,7 @@ public class WalletController {
     public record Wallet(UUID id, String email, long balance) {}
 
     public record TransferRequest(
+            UUID expectedSenderId,
             @NotBlank @Email @Size(max = 254) String recipientEmail,
             @Positive @Max(100_000_000) long amount) {
         public TransferRequest {
@@ -51,10 +52,14 @@ public class WalletController {
         if (!key.matches("(?i)[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Idempotency-Key must be a UUID");
         }
+        UUID sender = wallet(principal).id();
+        if (request.expectedSenderId() != null && !sender.equals(request.expectedSenderId())) {
+            throw new ResponseStatusException(HttpStatus.CONFLICT, "Account changed. Reload before sending.");
+        }
         UUID recipient = jdbc.queryForList("SELECT id FROM users WHERE email = ?", UUID.class,
                 request.recipientEmail()).stream().findFirst().orElseThrow(() ->
                 new ResponseStatusException(HttpStatus.NOT_FOUND, "Recipient not found"));
-        return ledger.transfer(wallet(principal).id(), recipient, request.amount(), key.toLowerCase(Locale.ROOT));
+        return ledger.transfer(sender, recipient, request.amount(), key.toLowerCase(Locale.ROOT));
     }
 
     @GetMapping("/transactions")

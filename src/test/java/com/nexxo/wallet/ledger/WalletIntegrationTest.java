@@ -12,6 +12,7 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.Test;
+import org.springframework.mock.web.MockHttpSession;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -65,6 +66,30 @@ class WalletIntegrationTest {
 
     private long balance(UUID id) {
         return jdbc.queryForObject("select balance from accounts where id=?", Long.class, id);
+    }
+
+    private MockHttpSession login(String email) throws Exception {
+        return (MockHttpSession) mvc.perform(post("/api/login").header("X-Wallet", "1")
+                .param("email", email).param("password", PASSWORD))
+                .andExpect(status().isNoContent()).andReturn().getRequest().getSession(false);
+    }
+
+    @Test
+    void browserSessionsSurviveReloadAndLogoutIndependently() throws Exception {
+        register(sender);
+        register(recipient);
+        var chrome = login(sender);
+        var edge = login(recipient);
+        assertNotEquals(chrome.getId(), edge.getId());
+        mvc.perform(get("/api/wallet").session(chrome).header("X-Wallet", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.email").value(sender));
+        mvc.perform(get("/api/wallet").session(edge).header("X-Wallet", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.email").value(recipient));
+        mvc.perform(post("/api/logout").session(edge)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/logout").session(edge).header("X-Wallet", "1")).andExpect(status().isNoContent());
+        assertTrue(edge.isInvalid());
+        mvc.perform(get("/api/wallet").session(chrome).header("X-Wallet", "1"))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.email").value(sender));
     }
 
     private ResultActions send(String amount) throws Exception {
