@@ -42,8 +42,7 @@ erDiagram
     ACCOUNTS ||--o{ TRANSFERS : receives
     TRANSFERS ||--|{ ENTRIES : posts
     ACCOUNTS ||--o{ ENTRIES : records
-    USERS ||--o{ REFRESH_FAMILIES : starts
-    REFRESH_FAMILIES ||--|{ REFRESH_TOKENS : contains
+    USERS ||--o{ REFRESH_TOKENS : owns
 ```
 
 | Table | What must stay true |
@@ -52,8 +51,7 @@ erDiagram
 | `accounts` | A customer account shares its owner's UUID and cannot go negative. The ownerless treasury uses the all-zero UUID. |
 | `transfers` | Each transfer has two distinct accounts and a positive amount. The pair `(sender_id, request_key)` is unique. |
 | `entries` | Each transfer has exactly two entries with opposite signs. The primary key is `(transfer_id, account_id)`. |
-| `refresh_families` | Each login has a fixed seven-day expiry and an independent revocation flag. |
-| `refresh_tokens` | The SHA-256 digest identifies the login's refresh token. Previously retired digests remain invalid. |
+| `refresh_tokens` | Each login stores a SHA-256 digest as its primary key, the user ID and a fixed seven-day expiry. Logout deletes that row. |
 
 The [ledger migration](src/main/resources/db/migration/V1__ledger.sql) defines the constraints and triggers. The [refresh migration](src/main/resources/db/migration/V2__refresh_tokens.sql) defines token storage. Flyway applies both before the application serves requests.
 
@@ -122,7 +120,7 @@ sequenceDiagram
     UI->>API: POST /api/login with email and password
     API->>API: Authenticate through Spring Security and Argon2id
     API->>R: Start a seven-day login
-    R->>DB: Store family and SHA-256 digest
+    R->>DB: Store digest, user ID and expiry
     API-->>UI: Access JWT and HttpOnly refresh cookie
     Note over UI,API: Reload or expired access JWT
     UI->>API: POST /api/refresh with cookie
@@ -135,7 +133,7 @@ sequenceDiagram
     end
     UI->>API: POST /api/logout
     API->>R: Revoke this login
-    R->>DB: Mark login revoked
+    R->>DB: Delete row by digest
     API-->>UI: 204 and clear cookie
 ```
 

@@ -11,14 +11,14 @@ import org.springframework.transaction.annotation.Transactional;
 @Service
 @Transactional
 public class RefreshTokens {
-    private final RefreshFamilyRepository families;
+    private final RefreshTokenRepository tokens;
     private final UserRepository users;
     private final EntityManager entities;
     private final SecureRandom random = new SecureRandom();
 
-    RefreshTokens(RefreshFamilyRepository families, UserRepository users, EntityManager entities) {
+    RefreshTokens(RefreshTokenRepository tokens, UserRepository users, EntityManager entities) {
         this.users = users;
-        this.families = families;
+        this.tokens = tokens;
         this.entities = entities;
     }
 
@@ -28,28 +28,25 @@ public class RefreshTokens {
 
     public Grant start(String email, String old) {
         Instant now = Instant.now();
-        families.deleteExpired(now);
+        tokens.deleteExpired(now);
         revoke(old);
         var owner = users.findByEmail(email).orElseThrow();
-        return issue(families.save(new RefreshFamily(owner, now.plus(Duration.ofDays(7)))));
+        Instant expiry = now.plus(Duration.ofDays(7));
+        byte[] bytes = new byte[32];
+        random.nextBytes(bytes);
+        String raw = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
+        entities.persist(new RefreshToken(digest(raw), owner, expiry));
+        return new Grant(owner.email(), raw, expiry);
     }
 
     @Transactional(readOnly = true)
     public Optional<String> authenticate(String raw) {
         if (raw == null || raw.isBlank()) return Optional.empty();
-        return families.activeEmail(digest(raw), Instant.now());
+        return tokens.activeEmail(digest(raw), Instant.now());
     }
 
     public void revoke(String raw) {
-        if (raw != null) families.revoke(digest(raw));
-    }
-
-    private Grant issue(RefreshFamily family) {
-        byte[] bytes = new byte[32];
-        random.nextBytes(bytes);
-        String raw = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        entities.persist(new RefreshToken(digest(raw), family));
-        return new Grant(family.email(), raw, family.expiresAt());
+        if (raw != null) tokens.revoke(digest(raw));
     }
 
     private byte[] digest(String raw) {

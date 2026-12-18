@@ -2,6 +2,7 @@
 package com.nexxo.wallet.auth;
 
 import jakarta.persistence.*;
+import java.time.Instant;
 
 @Entity
 @Table(name = "refresh_tokens")
@@ -10,17 +11,17 @@ class RefreshToken {
     private byte[] digest;
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
-    @JoinColumn(name = "family_id", updatable = false)
-    private RefreshFamily family;
+    @JoinColumn(name = "user_id", updatable = false)
+    private AppUser owner;
 
-    // Earlier releases marked retired tokens as spent. Never accept them again.
-    @Column(updatable = false)
-    private boolean spent;
+    @Column(name = "expires_at", nullable = false)
+    private Instant expiresAt;
 
     protected RefreshToken() {}
 
-    RefreshToken(byte[] digest, RefreshFamily family) {
+    RefreshToken(byte[] digest, AppUser owner, Instant expiresAt) {
         this.digest = digest;
-        this.family = family;
+        this.owner = owner;
+        this.expiresAt = expiresAt;
     }
 }

@@ -174,7 +174,7 @@ class WalletIntegrationTest {
         mvc.perform(get("/api/wallet").cookie(first).header("X-Wallet", "1"))
                 .andExpect(status().isUnauthorized());
         mvc.perform(post("/api/refresh").cookie(first)).andExpect(status().isForbidden());
-        String expiryQuery = "select f.expiresAt from RefreshToken t join t.family f where t.digest = ?1";
+        String expiryQuery = "select t.expiresAt from RefreshToken t where t.digest = ?1";
         var hash = java.security.MessageDigest.getInstance("SHA-256")
                 .digest(first.getValue().getBytes(java.nio.charset.StandardCharsets.UTF_8));
         var expiry = scalar(expiryQuery, java.time.Instant.class, hash);
@@ -219,11 +219,14 @@ class WalletIntegrationTest {
     }
 
     @Test
-    void retiredTokensFromEarlierReleasesRemainInvalid() throws Exception {
+    void logoutDeletesStoredDigest() throws Exception {
         register(sender);
         var original = login(sender).getResponse().getCookie("wallet_refresh");
-        mutate("update RefreshToken t set t.spent=true where t.family.id in "
-                + "(select f.id from RefreshFamily f where f.owner.email=?1)", sender);
+        String count = "select count(t) from RefreshToken t where t.owner.email=?1";
+        assertEquals(1L, scalar(count, Long.class, sender));
+        mvc.perform(post("/api/logout").cookie(original).header("X-Wallet", "1"))
+                .andExpect(status().isNoContent());
+        assertEquals(0L, scalar(count, Long.class, sender));
         refresh(original).andExpect(status().isUnauthorized());
     }
 
@@ -231,7 +234,7 @@ class WalletIntegrationTest {
     void expiredRefreshAndInvalidBearerAreRejected() throws Exception {
         register(sender);
         var result = login(sender);
-        mutate("update RefreshFamily f set f.expiresAt = instant where f.owner.id in "
+        mutate("update RefreshToken t set t.expiresAt = instant where t.owner.id in "
                 + "(select u.id from AppUser u where u.email=?1)", sender);
         refresh(result.getResponse().getCookie("wallet_refresh")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/wallet").header("X-Wallet", "1").header("Authorization", bearer(result) + "bad"))
