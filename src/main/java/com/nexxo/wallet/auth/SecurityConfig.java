@@ -4,6 +4,14 @@ package com.nexxo.wallet.auth;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Locale;
+import java.util.Base64;
+import javax.crypto.SecretKey;
+import javax.crypto.spec.SecretKeySpec;
+import org.springframework.beans.factory.annotation.Value;
+import org.springframework.security.authentication.*;
+import org.springframework.security.config.annotation.authentication.configuration.AuthenticationConfiguration;
+import org.springframework.security.oauth2.jwt.*;
+import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
@@ -37,6 +45,34 @@ public class SecurityConfig {
                 .stream().findFirst().orElseThrow(() -> new UsernameNotFoundException("Invalid credentials"));
     }
 
+    @Bean
+    AuthenticationManager authenticationManager(AuthenticationConfiguration configuration) throws Exception {
+        return configuration.getAuthenticationManager();
+    }
+
+    @Bean
+    SecretKey signingKey(@Value("${JWT_SECRET:}") String encoded) {
+        byte[] key = encoded.isBlank() ? new java.security.SecureRandom().generateSeed(32)
+                : Base64.getDecoder().decode(encoded);
+        if (key.length < 32) throw new IllegalArgumentException("JWT_SECRET needs at least 32 bytes");
+        return new SecretKeySpec(key, "HmacSHA256");
+    }
+
+    @Bean
+    JwtEncoder encoder(SecretKey key) {
+        return new NimbusJwtEncoder(new ImmutableSecret<>(key));
+    }
+
+    @Bean
+    JwtDecoder decoder(SecretKey key) {
+        var decoder = NimbusJwtDecoder.withSecretKey(key).build();
+        decoder.setJwtValidator(new org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator<>(
+                new JwtTimestampValidator(java.time.Duration.ZERO), new JwtIssuerValidator("wallet"),
+                new JwtClaimValidator<java.util.List<String>>("aud", a -> a != null && a.contains("wallet-api")),
+                new JwtClaimValidator<java.time.Instant>("exp", java.util.Objects::nonNull)));
+        return decoder;
+    }
+
     private static void error(HttpServletResponse response, int status, String message) throws IOException {
         response.setStatus(status);
         response.setContentType("application/json");
@@ -64,19 +100,13 @@ public class SecurityConfig {
         };
         return http.csrf(csrf -> csrf.disable())
                 .addFilterBefore(headerCheck, LogoutFilter.class)
-                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.IF_REQUIRED))
+                .sessionManagement(session -> session.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
                 .requestCache(cache -> cache.disable())
-                .formLogin(login -> login.loginProcessingUrl("/api/login")
-                        .usernameParameter("email")
-                        .successHandler((req, res, auth) -> res.setStatus(204))
-                        .failureHandler((req, res, failure) -> error(res, 401, "Invalid credentials")))
-                .logout(logout -> logout.logoutRequestMatcher(new AntPathRequestMatcher("/api/logout", "POST"))
-                        .deleteCookies("JSESSIONID")
-                        .logoutSuccessHandler((req, res, auth) -> res.setStatus(204)))
-                .httpBasic(basic -> basic.authenticationEntryPoint(unauthorized))
+                .logout(logout -> logout.disable())
+                .oauth2ResourceServer(oauth -> oauth.jwt(jwt -> {}).authenticationEntryPoint(unauthorized))
                 .exceptionHandling(errors -> errors.authenticationEntryPoint(unauthorized))
                 .authorizeHttpRequests(auth -> auth
-                        .requestMatchers(HttpMethod.POST, "/api/register", "/api/login").permitAll()
+                        .requestMatchers(HttpMethod.POST, "/api/register", "/api/login", "/api/refresh", "/api/logout").permitAll()
                         .requestMatchers("/swagger-ui/**", "/swagger-ui.html", "/v3/api-docs/**",
                                 "/actuator/health", "/error").permitAll()
                         .requestMatchers("/api/**").authenticated()

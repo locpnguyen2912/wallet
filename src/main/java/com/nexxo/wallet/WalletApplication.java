@@ -23,14 +23,14 @@ public class WalletApplication {
                     .addSecuritySchemes("X-Wallet", new SecurityScheme().type(SecurityScheme.Type.APIKEY)
                         .name("X-Wallet").in(SecurityScheme.In.HEADER))
                     .addSecuritySchemes("credentials", new SecurityScheme().type(SecurityScheme.Type.HTTP)
-                        .scheme("basic")));
+                        .scheme("bearer").bearerFormat("JWT")));
     }
 
     @Bean
     OpenApiCustomizer requirements() {
         return api -> api.getPaths().forEach((path, item) -> item.readOperations().forEach(operation -> {
             var headers = new SecurityRequirement().addList("X-Wallet");
-            if (!path.equals("/api/register")) headers.addList("credentials");
+            if (!path.matches("/api/(register|login|refresh|logout)")) headers.addList("credentials");
             operation.addSecurityItem(headers);
         }));
     }

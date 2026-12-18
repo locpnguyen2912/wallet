@@ -8,6 +8,8 @@ services:
     restart: unless-stopped
     environment:
       SPRING_DATASOURCE_PASSWORD: ${DB_PASSWORD:?Set DB_PASSWORD for deployment}
+      SECURE_COOKIE: "true"
+      JWT_SECRET: ${JWT_SECRET:?Set a base64 encoded 32-byte key}
       SPRINGDOC_API_DOCS_ENABLED: "false"
       SPRINGDOC_SWAGGER_UI_ENABLED: "false"
   web:
