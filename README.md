@@ -1,9 +1,20 @@
 <!-- nexxo-fp: 21fdca09 -->
 # Wallet
 
-[Open the live demo](https://wallet-production-d133a5fe.up.railway.app). Use a unique demo password and simulated funds only.
+[Open the live demo](https://wallet-production-d133a5fe.up.railway.app). Use simulated funds only. If you register, choose a unique password.
 
 Transfer simulated US dollars between accounts and inspect a double-entry journal through a React dashboard. Each new account receives $100.00 from a demo treasury. Registration is unrestricted, so these credits must never be redeemable.
+
+## Live demo accounts
+
+Sign in to the [live demo](https://wallet-production-d133a5fe.up.railway.app) with either account to try the wallet without registering.
+
+| Email | Password |
+| --- | --- |
+| `demo@example.com` | `Demo@123456` |
+| `demo2@example.com` | `Demo@123456` |
+
+To try a transfer, sign in with the first account and send simulated funds to the second. These accounts are public and shared. Other visitors can see transaction history and change balances. Avoid personal information. Local Docker installations require registration.
 
 ## Technology Stack
 
