@@ -186,7 +186,14 @@ class WalletIntegrationTest {
         assertEquals(20000, balance(to));
         mvc.perform(get("/api/transactions").header("X-Wallet", "1").header("Authorization", bearer(login(recipient))))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
-                .andExpect(jsonPath("$[0].senderId").value(from.toString()));
+                .andExpect(jsonPath("$[0].senderId").value(from.toString()))
+                .andExpect(jsonPath("$[0].senderEmail").value(sender))
+                .andExpect(jsonPath("$[0].recipientEmail").value(recipient))
+                .andExpect(jsonPath("$[1].senderEmail").doesNotExist())
+                .andExpect(jsonPath("$[1].recipientEmail").value(recipient));
+        mvc.perform(get("/api/transactions").header("X-Wallet", "1").header("Authorization", bearer(login(sender))))
+                .andExpect(status().isOk()).andExpect(jsonPath("$[0].recipientEmail").value(recipient))
+                .andExpect(jsonPath("$[0].senderEmail").value(sender));
         assertEquals(List.of(-10000L, 10000L), jdbc.queryForList("""
                 select e.amount from entries e join transfers t on e.transfer_id=t.id
                 where t.sender_id=? order by e.amount

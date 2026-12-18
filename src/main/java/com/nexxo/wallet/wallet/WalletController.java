@@ -6,6 +6,7 @@ import com.nexxo.wallet.ledger.TransferView;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.security.Principal;
+import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
@@ -62,19 +63,27 @@ public class WalletController {
         return ledger.transfer(sender, recipient, request.amount(), key.toLowerCase(Locale.ROOT));
     }
 
+    public record Activity(UUID id, UUID senderId, UUID recipientId, long amount, Instant createdAt,
+                           String senderEmail, String recipientEmail) {}
+
     @GetMapping("/transactions")
-    public List<TransferView> transactions(Principal principal, @RequestParam(defaultValue = "0") int page) {
+    public List<Activity> transactions(Principal principal, @RequestParam(defaultValue = "0") int page) {
         if (page < 0) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Page must be nonnegative");
         }
         UUID id = wallet(principal).id();
         return jdbc.query("""
-                SELECT id, sender_id, recipient_id, amount, created_at FROM transfers
+                SELECT t.id, t.sender_id, t.recipient_id, t.amount, t.created_at,
+                       s.email AS sender_email, r.email AS recipient_email
+                FROM transfers t
+                LEFT JOIN users s ON s.id = t.sender_id
+                JOIN users r ON r.id = t.recipient_id
                 WHERE sender_id = ? OR recipient_id = ?
-                ORDER BY created_at DESC, id DESC LIMIT ? OFFSET ?
-                """, (rs, row) -> new TransferView(rs.getObject("id", UUID.class),
+                ORDER BY t.created_at DESC, t.id DESC LIMIT ? OFFSET ?
+                """, (rs, row) -> new Activity(rs.getObject("id", UUID.class),
                 rs.getObject("sender_id", UUID.class), rs.getObject("recipient_id", UUID.class),
-                rs.getLong("amount"), rs.getTimestamp("created_at").toInstant()),
+                rs.getLong("amount"), rs.getTimestamp("created_at").toInstant(),
+                rs.getString("sender_email"), rs.getString("recipient_email")),
                 id, id, PAGE_SIZE, (long) page * PAGE_SIZE);
     }
 }

@@ -29,7 +29,7 @@ Open [Wallet](http://localhost:8080). Register two accounts with distinct email 
 | POST /api/transfers | `{"recipientEmail":"b@example.org","amount":1234}` and UUID Idempotency-Key header | 200 with transfer receipt |
 | GET /api/transactions?page=0 | Zero-based page | 200 with up to 20 newest receipts |
 
-Receipts contain id, senderId, recipientId, amount and createdAt. The all-zero UUID identifies the treasury. For a timeout, retry with the original key, sender, recipient and amount to retrieve the same committed receipt. Generate a fresh UUID for each new payment. Failed transfers do not reserve keys.
+Receipts contain id, senderId, recipientId, amount and createdAt. History also includes senderEmail and recipientEmail for the two participants. The opening credit has a null senderEmail. The all-zero UUID identifies the treasury. For a timeout, retry with the original key, sender, recipient and amount to retrieve the same committed receipt. Generate a fresh UUID for each new payment. Failed transfers do not reserve keys.
 
 Invalid inputs including self-transfers or amounts outside 1–100,000,000 cents yield 400. Bad credentials yield 401, missing X-Wallet yields 403 and unknown recipients yield 404. Duplicate registration, insufficient funds and conflicting reuse of a committed key yield 409.
 
