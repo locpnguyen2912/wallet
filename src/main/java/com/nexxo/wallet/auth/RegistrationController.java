@@ -5,9 +5,9 @@ import com.nexxo.wallet.ledger.LedgerService;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.*;
 import java.util.Locale;
-import java.util.UUID;
+import org.hibernate.exception.ConstraintViolationException;
 import org.springframework.http.HttpStatus;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
@@ -15,12 +15,12 @@ import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 public class RegistrationController {
-    private final JdbcTemplate jdbc;
+    private final UserRepository users;
     private final PasswordEncoder passwords;
     private final LedgerService ledger;
 
-    public RegistrationController(JdbcTemplate jdbc, PasswordEncoder passwords, LedgerService ledger) {
-        this.jdbc = jdbc;
+    public RegistrationController(UserRepository users, PasswordEncoder passwords, LedgerService ledger) {
+        this.users = users;
         this.passwords = passwords;
         this.ledger = ledger;
     }
@@ -42,14 +42,17 @@ public class RegistrationController {
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
     public void register(@Valid @RequestBody Registration request) {
-        UUID id = UUID.randomUUID();
-        int inserted = jdbc.update("""
-                INSERT INTO users(id, email, password_hash) VALUES (?, ?, ?)
-                ON CONFLICT (email) DO NOTHING
-                """, id, request.email(), passwords.encode(request.password()));
-        if (inserted == 0) {
-            throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already registered");
+        var user = new AppUser(request.email(), passwords.encode(request.password()));
+        try {
+            // The unique index arbitrates simultaneous registrations.
+            users.saveAndFlush(user);
+        } catch (DataIntegrityViolationException ex) {
+            if (ex.getCause() instanceof ConstraintViolationException violation
+                    && "users_email_key".equals(violation.getConstraintName())) {
+                throw new ResponseStatusException(HttpStatus.CONFLICT, "Email already registered");
+            }
+            throw ex;
         }
-        ledger.open(id);
+        ledger.open(user.id());
     }
 }

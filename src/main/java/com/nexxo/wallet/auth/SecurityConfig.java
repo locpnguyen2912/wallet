@@ -15,7 +15,6 @@ import com.nimbusds.jose.jwk.source.ImmutableSecret;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpMethod;
-import org.springframework.jdbc.core.JdbcTemplate;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
 import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.userdetails.*;
@@ -37,12 +36,10 @@ public class SecurityConfig {
     }
 
     @Bean
-    UserDetailsService users(JdbcTemplate jdbc) {
-        return username -> jdbc.query("SELECT email, password_hash FROM users WHERE email = ?",
-                (rs, row) -> User.withUsername(rs.getString("email"))
-                        .password(rs.getString("password_hash")).roles("CUSTOMER").build(),
-                username.strip().toLowerCase(Locale.ROOT))
-                .stream().findFirst().orElseThrow(() -> new UsernameNotFoundException("Invalid credentials"));
+    UserDetailsService users(UserRepository users) {
+        return username -> users.findByEmail(username.strip().toLowerCase(Locale.ROOT))
+                .map(user -> User.withUsername(user.email()).password(user.passwordHash()).roles("CUSTOMER").build())
+                .orElseThrow(() -> new UsernameNotFoundException("Invalid credentials"));
     }
 
     @Bean

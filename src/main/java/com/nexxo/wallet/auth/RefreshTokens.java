@@ -12,10 +12,12 @@ import org.springframework.transaction.annotation.Transactional;
 @Transactional
 public class RefreshTokens {
     private final RefreshFamilyRepository families;
+    private final UserRepository users;
     private final EntityManager entities;
     private final SecureRandom random = new SecureRandom();
 
-    RefreshTokens(RefreshFamilyRepository families, EntityManager entities) {
+    RefreshTokens(RefreshFamilyRepository families, UserRepository users, EntityManager entities) {
+        this.users = users;
         this.families = families;
         this.entities = entities;
     }
@@ -28,7 +30,7 @@ public class RefreshTokens {
         Instant now = Instant.now();
         families.deleteExpired(now);
         revoke(old);
-        var owner = families.ownerByEmail(email);
+        var owner = users.findByEmail(email).orElseThrow();
         return issue(families.save(new RefreshFamily(owner, now.plus(Duration.ofDays(7)))));
     }
 

@@ -14,7 +14,7 @@ class RefreshFamily {
 
     @ManyToOne(fetch = FetchType.LAZY, optional = false)
     @JoinColumn(name = "user_id", updatable = false)
-    private TokenOwner owner;
+    private AppUser owner;
 
     @Column(name = "expires_at", updatable = false)
     private Instant expiresAt;
@@ -22,7 +22,7 @@ class RefreshFamily {
 
     protected RefreshFamily() {}
 
-    RefreshFamily(TokenOwner owner, Instant expiresAt) {
+    RefreshFamily(AppUser owner, Instant expiresAt) {
         this.owner = owner;
         this.expiresAt = expiresAt;
     }

@@ -11,9 +11,6 @@ import org.springframework.data.repository.Repository;
 interface RefreshFamilyRepository extends Repository<RefreshFamily, UUID> {
     RefreshFamily save(RefreshFamily family);
 
-    @Query("select u from TokenOwner u where u.email = :email")
-    TokenOwner ownerByEmail(String email);
-
     @Lock(LockModeType.PESSIMISTIC_WRITE)
     @Query("""
             select f from RefreshFamily f
