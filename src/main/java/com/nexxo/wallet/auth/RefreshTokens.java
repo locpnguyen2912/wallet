@@ -22,7 +22,7 @@ public class RefreshTokens {
         this.entities = entities;
     }
 
-    record Grant(String email, String raw, Instant expiry) {
+    record Grant(UUID userId, String raw, Instant expiry) {
         public String toString() { return "Grant[redacted]"; }
     }
 
@@ -36,13 +36,13 @@ public class RefreshTokens {
         random.nextBytes(bytes);
         String raw = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
         entities.persist(new RefreshToken(digest(raw), owner, expiry));
-        return new Grant(owner.email(), raw, expiry);
+        return new Grant(owner.id(), raw, expiry);
     }
 
     @Transactional(readOnly = true)
-    public Optional<String> authenticate(String raw) {
+    public Optional<UUID> authenticate(String raw) {
         if (raw == null || raw.isBlank()) return Optional.empty();
-        return tokens.activeEmail(digest(raw), Instant.now());
+        return tokens.activeUserId(digest(raw), Instant.now());
     }
 
     public void revoke(String raw) {

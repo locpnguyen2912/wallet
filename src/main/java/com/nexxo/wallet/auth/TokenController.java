@@ -45,7 +45,7 @@ public class TokenController {
             var grant = tokens.start(user.getName(), old);
             return ResponseEntity.ok().cacheControl(CacheControl.noStore())
                     .header(HttpHeaders.SET_COOKIE, cookie(grant.raw(), Duration.between(Instant.now(), grant.expiry())))
-                    .body(issue(grant.email()));
+                    .body(issue(grant.userId()));
         } catch (AuthenticationException ex) {
             throw new ResponseStatusException(HttpStatus.UNAUTHORIZED, "Invalid credentials");
         }
@@ -54,7 +54,7 @@ public class TokenController {
     @PostMapping("/refresh")
     ResponseEntity<Access> refresh(@CookieValue(name="wallet_refresh", required=false) String raw) {
         return tokens.authenticate(raw)
-                .map(email -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(issue(email)))
+                .map(userId -> ResponseEntity.ok().cacheControl(CacheControl.noStore()).body(issue(userId)))
                 .orElseGet(() -> ResponseEntity.status(401)
                         .header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO)).build());
     }
@@ -65,10 +65,10 @@ public class TokenController {
         return ResponseEntity.noContent().header(HttpHeaders.SET_COOKIE, cookie("", Duration.ZERO)).build();
     }
 
-    private Access issue(String email) {
+    private Access issue(UUID userId) {
         Instant now = Instant.now();
         var claims = JwtClaimsSet.builder().issuer("wallet").audience(List.of("wallet-api"))
-                .subject(email).id(UUID.randomUUID().toString())
+                .subject(userId.toString()).id(UUID.randomUUID().toString())
                 .issuedAt(now).expiresAt(now.plusSeconds(900)).build();
         var header = JwsHeader.with(MacAlgorithm.HS256).build();
         String access = encoder.encode(JwtEncoderParameters.from(header, claims)).getTokenValue();

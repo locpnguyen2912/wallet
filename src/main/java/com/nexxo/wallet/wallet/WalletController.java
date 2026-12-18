@@ -10,6 +10,7 @@ import java.time.Instant;
 import java.util.List;
 import java.util.Locale;
 import java.util.UUID;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.server.ResponseStatusException;
@@ -21,7 +22,12 @@ public class WalletController {
     private final WalletQueries queries;
     private final LedgerService ledger;
 
-    public WalletController(WalletQueries queries, LedgerService ledger) {
+    private final ActivityRepository activities;
+    private final FeedCursor cursors;
+
+    WalletController(WalletQueries queries, LedgerService ledger, ActivityRepository activities, FeedCursor cursors) {
+        this.activities = activities;
+        this.cursors = cursors;
         this.queries = queries;
         this.ledger = ledger;
     }
@@ -39,7 +45,7 @@ public class WalletController {
 
     @GetMapping("/wallet")
     public Wallet wallet(Principal principal) {
-        return queries.wallet(principal.getName());
+        return queries.wallet(UUID.fromString(principal.getName()));
     }
 
     @PostMapping("/transfers")
@@ -48,7 +54,7 @@ public class WalletController {
         if (!key.matches("(?i)[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}")) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Idempotency-Key must be a UUID");
         }
-        UUID sender = wallet(principal).id();
+        UUID sender = UUID.fromString(principal.getName());
         if (request.expectedSenderId() != null && !sender.equals(request.expectedSenderId())) {
             throw new ResponseStatusException(HttpStatus.CONFLICT, "Account changed. Reload before sending.");
         }
@@ -65,20 +71,23 @@ public class WalletController {
         if (page < 0 || page > Integer.MAX_VALUE / PAGE_SIZE) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Page out of range");
         }
-        return queries.history(wallet(principal).id(), null, PAGE_SIZE, page * PAGE_SIZE);
+        return activities.history(UUID.fromString(principal.getName()), PageRequest.of(page, PAGE_SIZE)).getContent();
     }
 
-    public record ActivityPage(List<Activity> items, UUID nextCursor) {}
+    public record ActivityPage(List<Activity> items, String nextCursor) {}
 
     @GetMapping("/transactions/feed")
     public ActivityPage feed(Principal principal, @RequestParam(defaultValue = "10") int size,
-                             @RequestParam(required = false) UUID before) {
+                             @RequestParam(required = false) String before) {
         if (size < 1 || size > 50) {
             throw new ResponseStatusException(HttpStatus.BAD_REQUEST, "Size must be between 1 and 50");
         }
-        var rows = queries.history(wallet(principal).id(), before, size + 1, 0);
-        if (rows.size() <= size) return new ActivityPage(rows, null);
-        return new ActivityPage(rows.subList(0, size), rows.get(size - 1).id());
+        UUID wallet = UUID.fromString(principal.getName());
+        var page = PageRequest.of(0, size);
+        var position = before == null ? null : cursors.decode(wallet, before);
+        var slice = position == null ? activities.history(wallet, page)
+                : activities.olderThan(wallet, position.createdAt(), position.transactionId(), page);
+        var items = slice.getContent();
+        return new ActivityPage(items, slice.hasNext() ? cursors.encode(wallet, items.get(items.size() - 1)) : null);
     }
-
 }

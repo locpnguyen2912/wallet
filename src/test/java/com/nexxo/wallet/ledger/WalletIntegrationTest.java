@@ -31,7 +31,7 @@ import org.testcontainers.containers.PostgreSQLContainer;
 import org.testcontainers.junit.jupiter.Container;
 import org.testcontainers.junit.jupiter.Testcontainers;
 
-@SpringBootTest
+@SpringBootTest(properties = "spring.jpa.properties.hibernate.generate_statistics=true")
 @AutoConfigureMockMvc
 @Testcontainers
 class WalletIntegrationTest {
@@ -45,6 +45,7 @@ class WalletIntegrationTest {
         properties.add("spring.datasource.password", DB::getPassword);
     }
 
+    @Autowired org.springframework.security.oauth2.jwt.JwtDecoder decoder;
     @Autowired MockMvc mvc;
     @Autowired LedgerService ledger;
     @Autowired TransactionTemplate transactions;
@@ -99,6 +100,17 @@ class WalletIntegrationTest {
     }
 
     @Test
+    void loginAndRefreshUseUserIdAsSubject() throws Exception {
+        UUID id = register(sender);
+        var initial = login(sender);
+        var renewed = refresh(initial.getResponse().getCookie("wallet_refresh"))
+                .andExpect(status().isOk()).andReturn();
+        for (var result : List.of(initial, renewed)) {
+            assertEquals(id.toString(), decoder.decode(bearer(result).substring(7)).getSubject());
+        }
+    }
+
+    @Test
     void feedKeepsItsPositionAcrossDepositsAndRejectsForeignCursors() throws Exception {
         UUID a = register(sender);
         UUID b = register(recipient);
@@ -108,17 +120,30 @@ class WalletIntegrationTest {
         var oldest = ledger.transfer(a, b, 10, UUID.randomUUID().toString());
         var middle = ledger.transfer(b, a, 5, UUID.randomUUID().toString());
         var newest = ledger.transfer(a, b, 20, UUID.randomUUID().toString());
-        mvc.perform(get(url).header("X-Wallet", "1").header("Authorization", auth))
+        var stats = entityManager.getEntityManagerFactory().unwrap(org.hibernate.SessionFactory.class).getStatistics();
+        long statements = stats.getPrepareStatementCount();
+        var first = mvc.perform(get(url).header("X-Wallet", "1").header("Authorization", auth))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(2))
                 .andExpect(jsonPath("$.items[0].id").value(newest.id().toString()))
-                .andExpect(jsonPath("$.nextCursor").value(middle.id().toString()));
+                .andExpect(jsonPath("$.items[1].id").value(middle.id().toString()))
+                .andExpect(jsonPath("$.nextCursor").isString()).andReturn();
+        assertEquals(1L, stats.getPrepareStatementCount() - statements);
+        String cursor = new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(first.getResponse().getContentAsString()).get("nextCursor").asText();
+        mvc.perform(get(url).param("before", cursor).header("X-Wallet", "1")
+                .header("Authorization", bearer(login(recipient)))).andExpect(status().isBadRequest());
+        String modified = (cursor.startsWith("A") ? "B" : "A") + cursor.substring(1);
+        mvc.perform(get(url).param("before", modified).header("X-Wallet", "1")
+                .header("Authorization", auth)).andExpect(status().isBadRequest());
         ledger.transfer(b, a, 1, UUID.randomUUID().toString());
-        mvc.perform(get(url).param("before", middle.id().toString())
+        statements = stats.getPrepareStatementCount();
+        mvc.perform(get(url).param("before", cursor)
                 .header("X-Wallet", "1").header("Authorization", auth))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(2))
                 .andExpect(jsonPath("$.items[0].id").value(oldest.id().toString()))
                 .andExpect(jsonPath("$.items[1].senderId").value(new UUID(0, 0).toString()))
                 .andExpect(jsonPath("$.nextCursor").doesNotExist());
+        assertEquals(1L, stats.getPrepareStatementCount() - statements);
         for (String query : List.of("before=" + otherGrant, "size=0", "size=51")) {
             mvc.perform(get("/api/transactions/feed?" + query).header("X-Wallet", "1")
                     .header("Authorization", auth)).andExpect(status().isBadRequest());

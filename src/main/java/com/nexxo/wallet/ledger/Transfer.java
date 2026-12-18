@@ -8,7 +8,7 @@ import org.hibernate.annotations.Generated;
 
 @Entity
 @Table(name = "transfers")
-class Transfer {
+public class Transfer {
     @Id
     @GeneratedValue(strategy = GenerationType.UUID)
     private UUID id;

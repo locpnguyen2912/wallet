@@ -4,6 +4,7 @@ package com.nexxo.wallet.auth;
 import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.Locale;
+import java.util.UUID;
 import java.util.Base64;
 import javax.crypto.SecretKey;
 import javax.crypto.spec.SecretKeySpec;
@@ -66,8 +67,19 @@ public class SecurityConfig {
         decoder.setJwtValidator(new org.springframework.security.oauth2.core.DelegatingOAuth2TokenValidator<>(
                 new JwtTimestampValidator(java.time.Duration.ZERO), new JwtIssuerValidator("wallet"),
                 new JwtClaimValidator<java.util.List<String>>("aud", a -> a != null && a.contains("wallet-api")),
+                new JwtClaimValidator<String>("sub", SecurityConfig::validUserId),
                 new JwtClaimValidator<java.time.Instant>("exp", java.util.Objects::nonNull)));
         return decoder;
+    }
+
+    private static boolean validUserId(String subject) {
+        if (subject == null) return false;
+        try {
+            UUID id = UUID.fromString(subject);
+            return id.toString().equals(subject) && !id.equals(new UUID(0, 0));
+        } catch (IllegalArgumentException invalid) {
+            return false;
+        }
     }
 
     private static void error(HttpServletResponse response, int status, String message) throws IOException {

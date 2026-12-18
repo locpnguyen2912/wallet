@@ -109,7 +109,7 @@ The sequence starts after authentication and request validation. The database tr
 
 ## Authentication
 
-Every API request requires `X-Wallet: 1`. The browser keeps the 15-minute HS256 access JWT in memory. Protected endpoints use its verified subject as the sender identity. The optional `expectedSenderId` only checks for an account switch in a stale tab.
+Every API request requires `X-Wallet: 1`. The browser keeps the 15-minute HS256 access JWT in memory. Protected endpoints use its verified user UUID (`sub`) as the sender identity. The optional `expectedSenderId` only checks for an account switch in a stale tab.
 
 ```mermaid
 sequenceDiagram
@@ -143,11 +143,11 @@ sequenceDiagram
 
 ## History
 
-[WalletQueries](src/main/java/com/nexxo/wallet/wallet/WalletQueries.java) reads the authenticated wallet's incoming and outgoing transfers through JPA. The feed orders by `created_at DESC, id DESC` so equal timestamps have a deterministic order.
+[ActivityRepository](src/main/java/com/nexxo/wallet/wallet/ActivityRepository.java) reads the authenticated wallet's incoming and outgoing transfers through JPA. The feed orders by `created_at DESC, id DESC` so equal timestamps have a deterministic order.
 
-1. React requests `GET /api/transactions/feed?size=10`. The server reads at most 11 rows to decide whether more exist.
-2. If more exist, the last returned ID becomes `nextCursor`. Near the bottom, React appends the next page using `before=<nextCursor>`.
-3. The server verifies that the cursor belongs to this wallet and selects strictly older rows. New payments appear at the top after Refresh. A null cursor stops loading.
+1. React requests `GET /api/transactions/feed?size=10`. Spring Data uses `PageRequest.of(0, size)` and fetches up to 11 rows for a `Slice` of ten. The cursor sets the boundary so the offset stays zero.
+2. If more exist, the server encodes the last row's full-precision `createdAt` and transaction UUID in `nextCursor`. An HMAC covers the payload and wallet UUID. Near the bottom, React appends the next page using `before=<nextCursor>`.
+3. The server verifies the signature against the authenticated wallet and selects strictly older rows in one query. Invalid or foreign cursors return HTTP 400. New payments appear at the top after Refresh. A null cursor stops loading.
 
 The legacy `/api/transactions?page=0` endpoint returns up to 20 rows per page. Both endpoints expose participant emails only for transactions involving the caller.
 
