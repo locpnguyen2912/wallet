@@ -5,6 +5,24 @@
 
 Transfer simulated US dollars between accounts and inspect a double-entry journal through a React dashboard. Each new account receives $100.00 from a demo treasury. Registration is unrestricted, so these credits must never be redeemable.
 
+## Technology Stack
+
+| Category | Technologies |
+| --- | --- |
+| Backend | Java 17, Spring Boot 3.4.5, Spring Data JPA, Hibernate |
+| Frontend | React 19, TypeScript, Vite, Tailwind CSS |
+| Database | PostgreSQL 16 (Docker Compose), Flyway |
+| Security | Spring Security, JWT (HS256), Argon2id |
+| API documentation | Swagger UI, OpenAPI 3 |
+| Testing | JUnit 5, Mockito, Testcontainers, MockMvc |
+| Build tools | Maven, npm |
+| Containerization | Docker, Docker Compose |
+| CI/CD | GitHub Actions, Railway |
+
+## Architecture
+
+The backend is a modular monolith organized by business domain. The React dashboard calls REST APIs secured by stateless JWT authentication. A double-entry ledger records each transfer as two equal and opposite entries. See [Architecture and trade-offs](#architecture-and-trade-offs) for the design decisions and [DESIGN.md](DESIGN.md) for diagrams.
+
 ## Run locally
 
 Install Docker with Compose v2 and use Linux containers. From the directory containing this README run
