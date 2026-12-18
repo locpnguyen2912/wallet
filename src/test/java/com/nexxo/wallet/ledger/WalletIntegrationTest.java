@@ -20,8 +20,7 @@ import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.autoconfigure.web.servlet.AutoConfigureMockMvc;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.dao.DataAccessException;
-import org.springframework.jdbc.core.JdbcTemplate;
+import org.hibernate.JDBCException;
 import org.springframework.test.context.DynamicPropertyRegistry;
 import org.springframework.test.context.DynamicPropertySource;
 import org.springframework.test.web.servlet.MockMvc;
@@ -47,7 +46,6 @@ class WalletIntegrationTest {
     }
 
     @Autowired MockMvc mvc;
-    @Autowired JdbcTemplate jdbc;
     @Autowired LedgerService ledger;
     @Autowired TransactionTemplate transactions;
     @Autowired EntityManager entityManager;
@@ -58,20 +56,53 @@ class WalletIntegrationTest {
     private final String recipient = UUID.randomUUID() + "@example.com";
     private final String key = UUID.randomUUID().toString();
 
-    private UUID register(String email) throws Exception {
-        mvc.perform(post("/api/register").header("X-Wallet", "1").contentType("application/json")
+    private <T> T scalar(String jpql, Class<T> type, Object value) {
+        return entityManager.createQuery(jpql, type).setParameter(1, value).getSingleResult();
+    }
+
+    private void mutate(String jpql, Object value) {
+        transactions.executeWithoutResult(status ->
+                entityManager.createQuery(jpql).setParameter(1, value).executeUpdate());
+    }
+
+    @Test
+    void concurrentRegistrationCreatesOnlyOneWalletAndOpeningCredit() throws Exception {
+        var start = new CyclicBarrier(2);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            Callable<Integer> attempt = () -> {
+                start.await(10, SECONDS);
+                return registration(sender).andReturn().getResponse().getStatus();
+            };
+            var one = pool.submit(attempt);
+            var two = pool.submit(attempt);
+            assertEquals(List.of(201, 409), List.of(one.get(20, SECONDS), two.get(20, SECONDS))
+                    .stream().sorted().toList());
+            UUID id = scalar("select u.id from AppUser u where u.email=?1", UUID.class, sender);
+            assertEquals(10000, balance(id));
+            assertEquals(1L, scalar("select count(t) from Transfer t where t.recipientId=?1", Long.class, id));
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    private ResultActions registration(String email) throws Exception {
+        return mvc.perform(post("/api/register").header("X-Wallet", "1").contentType("application/json")
                 .content("""
                         {"email":"%s","password":"%s"}
-                        """.formatted(email, PASSWORD)))
-                .andExpect(status().isCreated());
-        return jdbc.queryForObject("select id from users where email=?", UUID.class, email);
+                        """.formatted(email, PASSWORD)));
+    }
+
+    private UUID register(String email) throws Exception {
+        registration(email).andExpect(status().isCreated());
+        return scalar("select u.id from AppUser u where u.email=?1", UUID.class, email);
     }
 
     @Test
     void feedKeepsItsPositionAcrossDepositsAndRejectsForeignCursors() throws Exception {
         UUID a = register(sender);
         UUID b = register(recipient);
-        UUID otherGrant = jdbc.queryForObject("select id from transfers where recipient_id=?", UUID.class, b);
+        UUID otherGrant = scalar("select t.id from Transfer t where t.recipientId=?1", UUID.class, b);
         String auth = bearer(login(sender));
         String url = "/api/transactions/feed?size=2";
         var oldest = ledger.transfer(a, b, 10, UUID.randomUUID().toString());
@@ -95,7 +126,7 @@ class WalletIntegrationTest {
     }
 
     private long balance(UUID id) {
-        return jdbc.queryForObject("select balance from accounts where id=?", Long.class, id);
+        return scalar("select a.balance from Account a where a.id=?1", Long.class, id);
     }
 
     private ResultActions authenticate(String email, String password) throws Exception {
@@ -185,7 +216,8 @@ class WalletIntegrationTest {
     void expiredRefreshAndInvalidBearerAreRejected() throws Exception {
         register(sender);
         var result = login(sender);
-        jdbc.update("update refresh_families set expires_at=now() where user_id=(select id from users where email=?)", sender);
+        mutate("update RefreshFamily f set f.expiresAt = instant where f.owner.id in "
+                + "(select u.id from AppUser u where u.email=?1)", sender);
         refresh(result.getResponse().getCookie("wallet_refresh")).andExpect(status().isUnauthorized());
         mvc.perform(get("/api/wallet").header("X-Wallet", "1").header("Authorization", bearer(result) + "bad"))
                 .andExpect(status().isUnauthorized());
@@ -203,7 +235,7 @@ class WalletIntegrationTest {
     @Test
     void walletRequiresHeaderAndValidCredentials() throws Exception {
         register(sender);
-        assertTrue(jdbc.queryForObject("select password_hash from users where email=?", String.class, sender)
+        assertTrue(scalar("select u.passwordHash from AppUser u where u.email=?1", String.class, sender)
                 .startsWith("$argon2id$"));
         mvc.perform(get("/api/wallet").header("Authorization", bearer(login(sender)))).andExpect(status().isForbidden());
         mvc.perform(get("/api/wallet").header("X-Wallet", "1")).andExpect(status().isUnauthorized());
@@ -235,12 +267,15 @@ class WalletIntegrationTest {
         mvc.perform(get("/api/transactions").header("X-Wallet", "1").header("Authorization", bearer(login(sender))))
                 .andExpect(status().isOk()).andExpect(jsonPath("$[0].recipientEmail").value(recipient))
                 .andExpect(jsonPath("$[0].senderEmail").value(sender));
-        assertEquals(List.of(-10000L, 10000L), jdbc.queryForList("""
-                select e.amount from entries e join transfers t on e.transfer_id=t.id
-                where t.sender_id=? order by e.amount
-                """, Long.class, from));
-        assertThrows(DataAccessException.class, () -> jdbc.update("delete from entries where account_id=?", from));
-        assertThrows(DataAccessException.class, () -> jdbc.update("update transfers set amount=1 where sender_id=?", from));
+        assertEquals(List.of(-10000L, 10000L), entityManager.createQuery("""
+                select e.amount from LedgerEntry e join Transfer t on e.id.transferId=t.id
+                where t.senderId=?1 order by e.amount
+                """, Long.class).setParameter(1, from).getResultList());
+        for (String mutation : List.of("delete from LedgerEntry e where e.id.accountId=?1",
+                "update Transfer t set t.amount=1L where t.senderId=?1")) {
+            var failure = assertThrows(JDBCException.class, () -> mutate(mutation, from));
+            assertEquals("P0001", failure.getSQLState());
+        }
     }
 
     @Test
@@ -258,11 +293,11 @@ class WalletIntegrationTest {
         assertEquals(10000, balance(from));
         assertEquals(10000, balance(to));
         assertEquals(0, countEntries(id));
-        assertEquals(0L, jdbc.queryForObject("select count(*) from transfers where id=?", Long.class, id));
+        assertEquals(0L, scalar("select count(t) from Transfer t where t.id=?1", Long.class, id));
     }
 
     private long countEntries(UUID id) {
-        return jdbc.queryForObject("select count(*) from entries where transfer_id=?", Long.class, id);
+        return scalar("select count(e) from LedgerEntry e where e.id.transferId=?1", Long.class, id);
     }
 
     @ParameterizedTest
@@ -293,7 +328,7 @@ class WalletIntegrationTest {
             }
             assertEquals(3000, balance(from));
             assertEquals(17000, balance(to));
-            assertEquals(1L, jdbc.queryForObject("select count(*) from transfers where sender_id=?", Long.class, from));
+            assertEquals(1L, scalar("select count(t) from Transfer t where t.senderId=?1", Long.class, from));
         } finally {
             pool.shutdownNow();
         }
