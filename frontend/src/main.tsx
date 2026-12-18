@@ -7,6 +7,7 @@ import "./style.css"
 
 type Wallet = { id: string; email: string; balance: number }
 type Transfer = { id: string; senderId: string; recipientId: string; senderEmail: string | null; recipientEmail: string; amount: number; createdAt: string }
+type ActivityPage = { items: Transfer[]; nextCursor: string | null }
 type Session = { wallet: Wallet }
 const money = (amount: number) => (amount / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })
 
@@ -126,27 +127,73 @@ function Access({ enter }: { enter: (session: Session) => void }) {
 function Dashboard({ session, logout }: {session: Session; logout: () => void}) {
   const [wallet, setWallet] = useState(session.wallet)
   const [rows, setRows] = useState<Transfer[]>([])
-  const [page, setPage] = useState(0)
+  const [cursor, setCursor] = useState<string | null>(null)
+  const [loadingMore, setLoadingMore] = useState(false)
+  const [historyError, setHistoryError] = useState("")
+  const historyPanel = useRef<HTMLDivElement>(null)
+  const nextButton = useRef<HTMLButtonElement>(null)
+  const generation = useRef(0)
+  const activeCursor = useRef<string | null>(null)
   const [busy, setBusy] = useState(false)
   const [error, setError] = useState("")
   const [notice, setNotice] = useState("")
   const attempts = useRef(new Map<string,string>())
 
-  async function refresh(next: number) {
+  async function refresh() {
+    const version = ++generation.current
+    activeCursor.current = null
+    setLoadingMore(false)
+    setHistoryError("")
     setBusy(true)
     setError("")
     try {
       const [updated, history] = await Promise.all([
         api<Wallet>("wallet"),
-        api<Transfer[]>("transactions?page=" + next)
+        api<ActivityPage>("transactions/feed?size=10")
       ])
+      if (version !== generation.current) return
       setWallet(updated)
-      setRows(history)
-      setPage(next)
-    } catch { setError("Could not update balance and activity. Refresh to try again.") }
-    finally { setBusy(false) }
+      setRows(history.items)
+      setCursor(history.nextCursor)
+      if (historyPanel.current) historyPanel.current.scrollTop = 0
+    } catch {
+      if (version === generation.current) setHistoryError("Could not refresh your wallet. Select Refresh to retry.")
+    } finally {
+      if (version === generation.current) setBusy(false)
+    }
   }
-  useEffect(() => { void refresh(0) }, [])
+  useEffect(() => { void refresh() }, [])
+
+  async function loadMore() {
+    if (!cursor || activeCursor.current || busy) return
+    const version = generation.current
+    activeCursor.current = cursor
+    setLoadingMore(true)
+    setHistoryError("")
+    try {
+      const history = await api<ActivityPage>("transactions/feed?size=10&before=" + cursor)
+      if (generation.current !== version) return
+      setRows(previous => [...previous, ...history.items])
+      setCursor(history.nextCursor)
+    } catch {
+      if (generation.current === version) setHistoryError("Could not load older transactions.")
+    } finally {
+      if (generation.current === version) {
+        activeCursor.current = null
+        setLoadingMore(false)
+      }
+    }
+  }
+
+  useEffect(() => {
+    const target = nextButton.current
+    if (!target || !cursor || busy || loadingMore || historyError || !window.IntersectionObserver) return
+    const observer = new IntersectionObserver(entries => {
+      if (entries.some(entry => entry.isIntersecting)) void loadMore()
+    }, { root: historyPanel.current, rootMargin: "0px 0px 100px" })
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [cursor, busy, loadingMore, historyError])
 
   async function send(event: FormEvent<HTMLFormElement>) {
     event.preventDefault()
@@ -170,7 +217,7 @@ function Dashboard({ session, logout }: {session: Session; logout: () => void}) 
       attempts.current.delete(signature)
       setNotice(`Sent ${money(amount)} to ${recipientEmail}.`)
       form.reset()
-      await refresh(0)
+      await refresh()
     } catch (e) { setError((e as Error).message + " Retry with the same details to reuse this request.") }
     finally { setBusy(false) }
   }
@@ -217,36 +264,41 @@ function Dashboard({ session, logout }: {session: Session; logout: () => void}) 
       <section className="panel min-w-0">
         <div className="flex justify-between mb-4">
           <h2>Activity</h2>
-          <button disabled={busy} onClick={() => refresh(0)}><RefreshCw size={16}/> Refresh</button>
+          <button disabled={busy} onClick={() => refresh()}><RefreshCw size={16}/> Refresh</button>
         </div>
-        {rows.map(row => {
-          const sent = row.senderId === wallet.id
-          const grant = row.senderId === "00000000-0000-0000-0000-000000000000"
-          const sender = grant ? "Nexxo demo treasury" : row.senderEmail
-          const title = grant ? "Opening credit" : sent ? "Sent to " + row.recipientEmail : "Received from " + sender
-          return <details key={row.id} className="group border-t border-black/10 py-4">
-            <summary className="flex items-center cursor-pointer gap-3">
-              <span className="bg-[#e6f3eb] p-2 rounded-full hidden sm:block">{sent ? <ArrowUpRight/> : <ArrowDownLeft/>}</span>
-              <span className="min-w-0 font-semibold"><span className="block truncate">{title}</span>
-                <time className="block text-xs font-normal text-slate-600">{new Date(row.createdAt).toLocaleString()}</time>
-              </span>
-              <strong className={`ml-auto whitespace-nowrap tabular-nums ${sent ? "" : "text-emerald-700"}`}>{sent ? "−" : "+"}{money(row.amount)}</strong>
-              <ChevronDown aria-hidden="true" size={16} className="shrink-0 text-slate-500 group-open:rotate-180"/>
-            </summary>
-            <dl className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 rounded-2xl bg-slate-50 p-4 text-sm">
-              <dt className="text-slate-600">Sender</dt>
-              <dd className="break-all text-right font-medium">{sender}{sent && " (you)"}</dd>
-              <dt className="text-slate-600">Recipient</dt>
-              <dd className="break-all text-right font-medium">{row.recipientEmail}{!sent && " (you)"}</dd>
-              <dt className="text-slate-600">Transaction ID</dt>
-              <dd className="break-all text-right font-mono text-xs select-all">{row.id}</dd>
-            </dl>
-          </details>
-        })}
-        {!busy && rows.length === 0 && <p>No activity to show.</p>}
-        <div className="flex justify-between mt-4">
-          <button disabled={busy || !page} onClick={() => refresh(page-1)}>Newer</button>
-          <button disabled={busy || rows.length < 20} onClick={() => refresh(page+1)}>Older</button>
+        <div ref={historyPanel} role="region" aria-label="Transaction history" tabIndex={0}
+          className="max-h-[min(55vh,30rem)] overflow-y-auto pr-2">
+          {rows.map(row => {
+            const sent = row.senderId === wallet.id
+            const grant = row.senderId === "00000000-0000-0000-0000-000000000000"
+            const sender = grant ? "Nexxo demo treasury" : row.senderEmail
+            const title = grant ? "Opening credit" : sent ? "Sent to " + row.recipientEmail : "Received from " + sender
+            return <details key={row.id} className="group border-t border-black/10 py-4">
+              <summary className="flex items-center cursor-pointer gap-3">
+                <span className="bg-[#e6f3eb] p-2 rounded-full hidden sm:block">{sent ? <ArrowUpRight/> : <ArrowDownLeft/>}</span>
+                <span className="min-w-0 font-semibold"><span className="block truncate">{title}</span>
+                  <time className="block text-xs font-normal text-slate-600">{new Date(row.createdAt).toLocaleString()}</time>
+                </span>
+                <strong className={`ml-auto whitespace-nowrap tabular-nums ${sent ? "" : "text-emerald-700"}`}>{sent ? "−" : "+"}{money(row.amount)}</strong>
+                <ChevronDown aria-hidden="true" size={16} className="shrink-0 text-slate-500 group-open:rotate-180"/>
+              </summary>
+              <dl className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 rounded-2xl bg-slate-50 p-4 text-sm">
+                <dt className="text-slate-600">Sender</dt>
+                <dd className="break-all text-right font-medium">{sender}{sent && " (you)"}</dd>
+                <dt className="text-slate-600">Recipient</dt>
+                <dd className="break-all text-right font-medium">{row.recipientEmail}{!sent && " (you)"}</dd>
+                <dt className="text-slate-600">Transaction ID</dt>
+                <dd className="break-all text-right font-mono text-xs select-all">{row.id}</dd>
+              </dl>
+            </details>
+          })}
+          {!busy && !historyError && !rows.length && <p>No activity to show.</p>}
+          {historyError && <p role="alert" className="text-red-700 text-sm">{historyError}</p>}
+          {cursor && <button ref={nextButton} disabled={busy || loadingMore} onClick={loadMore}
+            className="w-full py-3 text-emerald-800">
+            {loadingMore ? "Loading…" : "Load older transactions"}
+          </button>}
+          {!cursor && rows.length > 0 && <p className="text-center text-xs text-slate-500 py-2">End of activity</p>}
         </div>
       </section>
     </div>
