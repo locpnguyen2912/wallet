@@ -9,13 +9,14 @@ import java.util.UUID;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
-import org.springframework.jdbc.core.JdbcTemplate;
+import jakarta.persistence.EntityManager;
 import org.springframework.web.server.ResponseStatusException;
 
 class LedgerServiceTest {
     private final AccountRepository accounts = mock(AccountRepository.class);
-    private final JdbcTemplate jdbc = mock(JdbcTemplate.class);
-    private final LedgerService ledger = new LedgerService(accounts, jdbc);
+    private final TransferRepository transfers = mock(TransferRepository.class);
+    private final EntityManager entities = mock(EntityManager.class);
+    private final LedgerService ledger = new LedgerService(accounts, transfers, entities);
     private final UUID sender = new UUID(0, 2);
     private final UUID recipient = new UUID(0, 1);
     private final String key = UUID.randomUUID().toString();
@@ -26,7 +27,7 @@ class LedgerServiceTest {
         var error = assertThrows(ResponseStatusException.class,
                 () -> ledger.transfer(sender, recipient, amount, key));
         assertEquals(400, error.getStatusCode().value());
-        verifyNoInteractions(accounts, jdbc);
+        verifyNoInteractions(accounts, transfers, entities);
     }
 
     @Test
@@ -35,7 +36,9 @@ class LedgerServiceTest {
         Account to = new Account(recipient, 3);
         when(accounts.lock(sender)).thenReturn(Optional.of(from));
         when(accounts.lock(recipient)).thenReturn(Optional.of(to));
-        ledger.transfer(sender, recipient, 105, key);
+        when(transfers.saveAndFlush(any(Transfer.class))).thenAnswer(invocation -> invocation.getArgument(0));
+        var receipt = ledger.transfer(sender, recipient, 105, key);
+        assertEquals(105, receipt.amount());
         var order = inOrder(accounts);
         order.verify(accounts).lock(recipient);
         order.verify(accounts).lock(sender);
