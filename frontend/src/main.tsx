@@ -1,11 +1,11 @@
 // nexxo-fp: 687549bb
 import { useEffect, useState, useRef, type FormEvent } from "react"
 import { createRoot } from "react-dom/client"
-import { ArrowDownLeft, ArrowUpRight, ArrowRight, LogOut, Layers, RefreshCw } from "lucide-react"
+import { ArrowDownLeft, ArrowUpRight, ChevronDown, ArrowRight, LogOut, Layers, RefreshCw } from "lucide-react"
 import "./style.css"
 
 type Wallet = { id: string; email: string; balance: number }
-type Transfer = { id: string; senderId: string; recipientId: string; amount: number; createdAt: string }
+type Transfer = { id: string; senderId: string; recipientId: string; senderEmail: string | null; recipientEmail: string; amount: number; createdAt: string }
 type Session = { wallet: Wallet }
 const money = (amount: number) => (amount / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })
 
@@ -197,7 +197,7 @@ function Dashboard({ session, logout }: {session: Session; logout: () => void}) 
         {notice && <p className="text-emerald-800 break-words" role="status">{notice}</p>}
         {error && <p className="text-red-700" role="alert">{error}</p>}
       </form>
-      <section className="panel">
+      <section className="panel min-w-0">
         <div className="flex justify-between mb-4">
           <h2>Activity</h2>
           <button disabled={busy} onClick={() => refresh(0)}><RefreshCw size={16}/> Refresh</button>
@@ -205,16 +205,25 @@ function Dashboard({ session, logout }: {session: Session; logout: () => void}) 
         {rows.map(row => {
           const sent = row.senderId === wallet.id
           const grant = row.senderId === "00000000-0000-0000-0000-000000000000"
-          const other = sent ? row.recipientId : row.senderId
-          return <details key={row.id} className="border-t border-black/10 py-4">
+          const sender = grant ? "Nexxo demo treasury" : row.senderEmail
+          const title = grant ? "Opening credit" : sent ? "Sent to " + row.recipientEmail : "Received from " + sender
+          return <details key={row.id} className="group border-t border-black/10 py-4">
             <summary className="flex items-center cursor-pointer gap-3">
               <span className="bg-[#e6f3eb] p-2 rounded-full hidden sm:block">{sent ? <ArrowUpRight/> : <ArrowDownLeft/>}</span>
-              <span className="font-semibold">{grant ? "Opening credit" : sent ? "Sent" : "Received"}
+              <span className="min-w-0 font-semibold"><span className="block truncate">{title}</span>
                 <time className="block text-xs font-normal text-slate-600">{new Date(row.createdAt).toLocaleString()}</time>
               </span>
-              <strong className={`ml-auto ${sent ? "" : "text-emerald-700"}`}>{sent ? "−" : "+"}{money(row.amount)}</strong>
+              <strong className={`ml-auto whitespace-nowrap tabular-nums ${sent ? "" : "text-emerald-700"}`}>{sent ? "−" : "+"}{money(row.amount)}</strong>
+              <ChevronDown aria-hidden="true" size={16} className="shrink-0 text-slate-500 group-open:rotate-180"/>
             </summary>
-            <p className="mt-3 break-all text-sm">Account · {other}<br/>Transfer · {row.id}</p>
+            <dl className="mt-4 grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-3 rounded-2xl bg-slate-50 p-4 text-sm">
+              <dt className="text-slate-600">Sender</dt>
+              <dd className="break-all text-right font-medium">{sender}{sent && " (you)"}</dd>
+              <dt className="text-slate-600">Recipient</dt>
+              <dd className="break-all text-right font-medium">{row.recipientEmail}{!sent && " (you)"}</dd>
+              <dt className="text-slate-600">Transaction ID</dt>
+              <dd className="break-all text-right font-mono text-xs select-all">{row.id}</dd>
+            </dl>
           </details>
         })}
         {!busy && rows.length === 0 && <p>No activity to show.</p>}
