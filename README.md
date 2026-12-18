@@ -23,8 +23,8 @@ Open [Wallet](http://localhost:8080). Register two accounts with distinct email 
 | --- | --- | --- |
 | POST /api/register | `{"email":"a@example.org","password":"example-only"}` | 201, no body |
 | POST /api/login | JSON email and password | 200 with accessToken, expiresIn and refresh cookie |
-| POST /api/refresh | Refresh cookie | 200 with new JWT and rotated cookie |
-| POST /api/logout | No fields required | 204 revokes this refresh family and clears the cookie |
+| POST /api/refresh | Refresh cookie | 200 with a new access JWT only |
+| POST /api/logout | No fields required | 204 revokes this login and clears the cookie |
 | GET /api/wallet | — | 200 with id, email and balance |
 | POST /api/transfers | `{"recipientEmail":"b@example.org","amount":1234}` and UUID Idempotency-Key header | 200 with transfer receipt |
 | GET /api/transactions/feed | Optional size (1–50, default 10) and before (previous nextCursor UUID) | 200 with items and nextCursor, null at the end |
@@ -36,7 +36,7 @@ Invalid inputs including self-transfers or amounts outside 1–100,000,000 cents
 
 ## Architecture and trade-offs
 
-[Design and ownership](DESIGN.md) records the pre-implementation contracts. Nginx serves the Vite build (React, TypeScript and Tailwind) and proxies same-origin API traffic. One Java 17 Spring Boot process shares one PostgreSQL 16 database across three domains. This keeps posting and registration atomic without distributed transactions.
+[Architecture and sequence diagrams](DESIGN.md) explain account creation, double-entry transfers and authentication. In Compose, nginx serves the Vite build (React, TypeScript and Tailwind) and proxies same-origin API traffic. One Java 17 Spring Boot process shares one PostgreSQL 16 database across three domains. This keeps posting and registration atomic without distributed transactions.
 
 - **auth** uses a shared AppUser entity and Spring Data JPA repository for registration, login and token ownership. It normalizes emails, hashes passwords using Argon2id and registers a user, account and grant in one transaction. Spring Security validates HS256 Bearer JWTs without an HTTP session. The UI sends expectedSenderId to reject transfers from stale tabs after an account switch. Use TLS outside localhost. A mandatory custom header and no cross-origin permission protect browser writes.
 - **wallet** derives the sender from the authenticated identity. It reads account and history projections through JPA with parameterized Hibernate queries. Activity loads ten rows at a time as you scroll. Each cursor identifies the last visible transaction and is validated against the authenticated wallet. The next query uses the timestamp and ID to retrieve older entries without shifting when new payments arrive. Refresh returns to the newest entries. The offset endpoint remains available for older clients.
@@ -51,9 +51,9 @@ GROUP BY a.id HAVING a.balance <> coalesce(sum(e.amount), 0);
 
 ## Token lifecycle
 
-The frontend keeps the 15-minute access JWT in memory. Login issues a random 256-bit refresh token in an HttpOnly SameSite=Strict cookie scoped to /api. Reloading or receiving a 401 triggers rotation. The UI serializes cookie changes across tabs using Web Locks on localhost or HTTPS and retries a payment with its original idempotency key.
+The frontend keeps the 15-minute access JWT in memory. Login issues a random 256-bit refresh token in an HttpOnly SameSite=Strict cookie scoped to /api. Reloading or receiving a 401 on a protected route triggers a request for a new access JWT. The UI serializes cookie changes across tabs using Web Locks on localhost or HTTPS and retries a payment with its original idempotency key.
 
-Each login starts a separate seven-day window. PostgreSQL stores SHA-256 digests and spent markers. Rotation locks the family, consumes the current token and inserts its successor atomically. Replaying a spent token revokes that family, including the successor. Losing a rotation response can therefore require signing in again. Expired families are removed at login. Logout and replay stop renewal. An already issued JWT remains valid until expiry. No access-token denylist is maintained.
+The refresh cookie stays fixed for seven days from login. PostgreSQL stores its SHA-256 digest. A successful refresh leaves the cookie and original expiration unchanged. This allows concurrent requests and retries, but a copied refresh token remains usable until logout or expiry. Logout revokes only this login. Already-issued access JWTs remain valid for the rest of their 15-minute lifetime.
 
 Local startup generates a temporary signing key. Restarting invalidates outstanding JWTs, and valid refresh cookies can obtain new ones. The deployment override enables Secure cookies and requires a shared signing key.
 
@@ -79,6 +79,6 @@ The override requires the password, enables restart policies and disables public
 
 ## Human input and agent work
 
-The requester supplied the assignment, technology choices, starter workspace and AGENTS.md rules. The requester reported a browser login issue, chose stateless JWTs with rotating refresh tokens after reviewing the session approach, and connected Railway for deployment. The coordinator scheduled six roles in overlapping waves with a maximum of three concurrent subagents. Each role records its own work and checks in [agent-log](agent-log). CI instructions describe intended checks and do not certify a passing run.
+The requester supplied the assignment, technology choices, starter workspace and AGENTS.md rules. The requester reported a browser login issue, chose stateless access JWTs and requested a fixed seven-day refresh cookie, and connected Railway for deployment. The coordinator scheduled six roles in overlapping waves with a maximum of three concurrent subagents. Each role records its own work and checks in [agent-log](agent-log). CI instructions describe intended checks and do not certify a passing run.
 
 [MIT license](LICENSE.md).
