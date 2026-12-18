@@ -65,6 +65,33 @@ class WalletIntegrationTest {
         return jdbc.queryForObject("select id from users where email=?", UUID.class, email);
     }
 
+    @Test
+    void feedKeepsItsPositionAcrossDepositsAndRejectsForeignCursors() throws Exception {
+        UUID a = register(sender);
+        UUID b = register(recipient);
+        UUID otherGrant = jdbc.queryForObject("select id from transfers where recipient_id=?", UUID.class, b);
+        String auth = bearer(login(sender));
+        String url = "/api/transactions/feed?size=2";
+        var oldest = ledger.transfer(a, b, 10, UUID.randomUUID().toString());
+        var middle = ledger.transfer(b, a, 5, UUID.randomUUID().toString());
+        var newest = ledger.transfer(a, b, 20, UUID.randomUUID().toString());
+        mvc.perform(get(url).header("X-Wallet", "1").header("Authorization", auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[0].id").value(newest.id().toString()))
+                .andExpect(jsonPath("$.nextCursor").value(middle.id().toString()));
+        ledger.transfer(b, a, 1, UUID.randomUUID().toString());
+        mvc.perform(get(url).param("before", middle.id().toString())
+                .header("X-Wallet", "1").header("Authorization", auth))
+                .andExpect(status().isOk()).andExpect(jsonPath("$.items.length()").value(2))
+                .andExpect(jsonPath("$.items[0].id").value(oldest.id().toString()))
+                .andExpect(jsonPath("$.items[1].senderId").value(new UUID(0, 0).toString()))
+                .andExpect(jsonPath("$.nextCursor").doesNotExist());
+        for (String query : List.of("before=" + otherGrant, "size=0", "size=51")) {
+            mvc.perform(get("/api/transactions/feed?" + query).header("X-Wallet", "1")
+                    .header("Authorization", auth)).andExpect(status().isBadRequest());
+        }
+    }
+
     private long balance(UUID id) {
         return jdbc.queryForObject("select balance from accounts where id=?", Long.class, id);
     }
