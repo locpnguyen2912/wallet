@@ -61,8 +61,6 @@ Local startup generates a temporary signing key. Restarting invalidates outstand
 
 There is no idle timeout. A browser left unattended can refresh for up to eight hours from login. An access JWT issued just before the cutoff can remain valid for up to 15 more minutes. For production, consider server-side inactivity checks, refresh token rotation and additional verification for sensitive transfers.
 
-Flyway V3 shortens existing seven-day tokens to eight hours from their original login. Older logins must sign in again when their access JWT expires.
-
 ## Development and verification
 
 Use JDK 17, Maven 3.9, Node 22 and Docker. Run `mvn verify` for JUnit 5 and Mockito tests plus real PostgreSQL integration tests via Testcontainers. Docker needs permission to start containers and pull images. Coverage includes authentication, validation, transfers, insufficient funds, balancing, rollback, retries and racing spends. For just the isolated unit suite run `mvn -Dtest=LedgerServiceTest test`.
