@@ -4,18 +4,20 @@ package com.nexxo.wallet.auth;
 import java.security.SecureRandom;
 import java.time.*;
 import java.util.*;
-import org.springframework.jdbc.core.JdbcTemplate;
+import jakarta.persistence.EntityManager;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 @Service
 @Transactional
 public class RefreshTokens {
-    private final JdbcTemplate jdbc;
+    private final RefreshFamilyRepository families;
+    private final EntityManager entities;
     private final SecureRandom random = new SecureRandom();
 
-    RefreshTokens(JdbcTemplate jdbc) {
-        this.jdbc = jdbc;
+    RefreshTokens(RefreshFamilyRepository families, EntityManager entities) {
+        this.families = families;
+        this.entities = entities;
     }
 
     record Grant(String email, String raw, Instant expiry) {
@@ -23,52 +25,40 @@ public class RefreshTokens {
     }
 
     public Grant start(String email, String old) {
+        Instant now = Instant.now();
+        families.deleteExpired(now);
         revoke(old);
-        jdbc.update("delete from refresh_families where expires_at <= now()");
-        UUID family = UUID.randomUUID();
-        Instant expiry = Instant.now().plus(Duration.ofDays(7));
-        jdbc.update("""
-                insert into refresh_families(id,user_id,expires_at)
-                select ?,id,? from users where email=?
-                """, family, java.sql.Timestamp.from(expiry), email);
-        return issue(family, email, expiry);
+        var owner = families.ownerByEmail(email);
+        return issue(families.save(new RefreshFamily(owner, now.plus(Duration.ofDays(7)))));
     }
 
     public Optional<Grant> rotate(String raw) {
         if (raw == null) return Optional.empty();
-        var hash = digest(raw);
-        // Serialize every generation of this login, including logout and replay.
-        var families = jdbc.query("""
-                select f.id, u.email, f.expires_at from refresh_families f
-                join refresh_tokens t on t.family_id=f.id join users u on u.id=f.user_id
-                where t.digest=? and not f.revoked and f.expires_at > now() for update of f
-                """, (rs, i) -> new Family(rs.getObject(1, UUID.class), rs.getString(2),
-                        rs.getTimestamp(3).toInstant()), hash);
-        if (families.isEmpty()) return Optional.empty();
-        var family = families.get(0);
-        if (jdbc.update("update refresh_tokens set spent=true where digest=? and not spent", hash) == 0) {
-            jdbc.update("update refresh_families set revoked=true where id=?", family.id());
-            // Return normally so the revocation commits before the HTTP 401.
-            return Optional.empty();
-        }
-        return Optional.of(issue(family.id(), family.email(), family.expiry()));
+        byte[] hash = digest(raw);
+        return families.lockByDigest(hash).filter(RefreshFamily::active).flatMap(family -> {
+            // Read spent only after acquiring the family lock, including after a concurrent rotation.
+            var token = entities.find(RefreshToken.class, hash);
+            if (!token.consume()) {
+                family.revoke();
+                // Return normally so revocation commits before the HTTP 401.
+                return Optional.empty();
+            }
+            // Hibernate normally inserts before updating. Free the unique active slot first.
+            entities.flush();
+            return Optional.of(issue(family));
+        });
     }
-
-    private record Family(UUID id, String email, Instant expiry) {}
 
     public void revoke(String raw) {
-        if (raw != null) jdbc.update("""
-                update refresh_families set revoked=true
-                where id=(select family_id from refresh_tokens where digest=?)
-                """, digest(raw));
+        if (raw != null) families.lockByDigest(digest(raw)).ifPresent(RefreshFamily::revoke);
     }
 
-    private Grant issue(UUID family, String email, Instant expiry) {
+    private Grant issue(RefreshFamily family) {
         byte[] bytes = new byte[32];
         random.nextBytes(bytes);
         String raw = Base64.getUrlEncoder().withoutPadding().encodeToString(bytes);
-        jdbc.update("insert into refresh_tokens(digest,family_id) values (?,?)", digest(raw), family);
-        return new Grant(email, raw, expiry);
+        entities.persist(new RefreshToken(digest(raw), family));
+        return new Grant(family.email(), raw, family.expiresAt());
     }
 
     private byte[] digest(String raw) {

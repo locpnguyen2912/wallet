@@ -7,6 +7,7 @@ import static org.springframework.security.test.web.servlet.request.SecurityMock
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.*;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+import com.nexxo.wallet.auth.RefreshTokens;
 import jakarta.persistence.EntityManager;
 import java.util.List;
 import java.util.UUID;
@@ -50,6 +51,7 @@ class WalletIntegrationTest {
     @Autowired LedgerService ledger;
     @Autowired TransactionTemplate transactions;
     @Autowired EntityManager entityManager;
+    @Autowired RefreshTokens refreshTokens;
 
     private static final String PASSWORD = "a-test-password";
     private final String sender = UUID.randomUUID() + "@example.com";
@@ -116,6 +118,18 @@ class WalletIntegrationTest {
 
     private ResultActions refresh(Cookie token) throws Exception {
         return mvc.perform(post("/api/refresh").header("X-Wallet", "1").cookie(token));
+    }
+
+    @Test
+    void rolledBackRotationLeavesOriginalRefreshTokenUsable() throws Exception {
+        register(sender);
+        Cookie original = login(sender).getResponse().getCookie("wallet_refresh");
+        transactions.executeWithoutResult(status -> {
+            assertTrue(refreshTokens.rotate(original.getValue()).isPresent());
+            entityManager.flush();
+            status.setRollbackOnly();
+        });
+        refresh(original).andExpect(status().isOk());
     }
 
     @Test
