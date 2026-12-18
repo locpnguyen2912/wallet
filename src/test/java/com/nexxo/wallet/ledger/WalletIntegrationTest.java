@@ -12,7 +12,8 @@ import java.util.List;
 import java.util.UUID;
 import java.util.concurrent.*;
 import org.junit.jupiter.api.Test;
-import org.springframework.mock.web.MockHttpSession;
+import jakarta.servlet.http.Cookie;
+import org.springframework.test.web.servlet.MvcResult;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -68,32 +69,90 @@ class WalletIntegrationTest {
         return jdbc.queryForObject("select balance from accounts where id=?", Long.class, id);
     }
 
-    private MockHttpSession login(String email) throws Exception {
-        return (MockHttpSession) mvc.perform(post("/api/login").header("X-Wallet", "1")
-                .param("email", email).param("password", PASSWORD))
-                .andExpect(status().isNoContent()).andReturn().getRequest().getSession(false);
+    private ResultActions authenticate(String email, String password) throws Exception {
+        return mvc.perform(post("/api/login").header("X-Wallet", "1").contentType("application/json")
+                .content("{\"email\":\"" + email + "\",\"password\":\"" + password + "\"}"));
+    }
+
+    private MvcResult login(String email) throws Exception {
+        var result = authenticate(email, PASSWORD).andExpect(status().isOk())
+                .andExpect(jsonPath("$.expiresIn").value(900))
+                .andExpect(cookie().httpOnly("wallet_refresh", true)).andReturn();
+        assertNull(result.getRequest().getSession(false));
+        return result;
+    }
+
+    private String bearer(MvcResult result) throws Exception {
+        return "Bearer " + new com.fasterxml.jackson.databind.ObjectMapper()
+                .readTree(result.getResponse().getContentAsString()).get("accessToken").asText();
+    }
+
+    private ResultActions refresh(Cookie token) throws Exception {
+        return mvc.perform(post("/api/refresh").header("X-Wallet", "1").cookie(token));
     }
 
     @Test
-    void browserSessionsSurviveReloadAndLogoutIndependently() throws Exception {
+    void rotationReplayAndIndependentLogout() throws Exception {
         register(sender);
-        register(recipient);
         var chrome = login(sender);
-        var edge = login(recipient);
-        assertNotEquals(chrome.getId(), edge.getId());
-        mvc.perform(get("/api/wallet").session(chrome).header("X-Wallet", "1"))
+        var edge = login(sender);
+        Cookie first = chrome.getResponse().getCookie("wallet_refresh");
+        Cookie other = edge.getResponse().getCookie("wallet_refresh");
+        assertNotEquals(first.getValue(), other.getValue());
+        mvc.perform(get("/api/wallet").cookie(first).header("X-Wallet", "1"))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(post("/api/refresh").cookie(first)).andExpect(status().isForbidden());
+        Cookie next = refresh(first).andExpect(status().isOk()).andReturn()
+                .getResponse().getCookie("wallet_refresh");
+        assertNotEquals(first.getValue(), next.getValue());
+        refresh(first).andExpect(status().isUnauthorized());
+        refresh(next).andExpect(status().isUnauthorized());
+        var active = refresh(other).andExpect(status().isOk()).andReturn();
+        mvc.perform(get("/api/wallet").header("Authorization", bearer(active)).header("X-Wallet", "1"))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.email").value(sender));
-        mvc.perform(get("/api/wallet").session(edge).header("X-Wallet", "1"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.email").value(recipient));
-        mvc.perform(post("/api/logout").session(edge)).andExpect(status().isForbidden());
-        mvc.perform(post("/api/logout").session(edge).header("X-Wallet", "1")).andExpect(status().isNoContent());
-        assertTrue(edge.isInvalid());
-        mvc.perform(get("/api/wallet").session(chrome).header("X-Wallet", "1"))
-                .andExpect(status().isOk()).andExpect(jsonPath("$.email").value(sender));
+        Cookie last = active.getResponse().getCookie("wallet_refresh");
+        mvc.perform(post("/api/logout").cookie(last)).andExpect(status().isForbidden());
+        mvc.perform(post("/api/logout").cookie(last).header("X-Wallet", "1"))
+                .andExpect(status().isNoContent()).andExpect(cookie().maxAge("wallet_refresh", 0));
+        refresh(last).andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void racingRefreshCannotIssueTwoSuccessors() throws Exception {
+        register(sender);
+        Cookie original = login(sender).getResponse().getCookie("wallet_refresh");
+        var start = new CyclicBarrier(2);
+        var pool = Executors.newFixedThreadPool(2);
+        try {
+            Callable<MvcResult> attempt = () -> {
+                start.await(10, SECONDS);
+                return refresh(new Cookie("wallet_refresh", original.getValue())).andReturn();
+            };
+            var one = pool.submit(attempt);
+            var two = pool.submit(attempt);
+            var responses = List.of(one.get(20, SECONDS).getResponse(), two.get(20, SECONDS).getResponse());
+            assertEquals(List.of(200, 401), responses.stream().map(r -> r.getStatus()).sorted().toList());
+            var successor = responses.stream().filter(r -> r.getStatus() == 200)
+                    .findFirst().orElseThrow().getCookie("wallet_refresh");
+            refresh(successor).andExpect(status().isUnauthorized());
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void expiredRefreshAndInvalidBearerAreRejected() throws Exception {
+        register(sender);
+        var result = login(sender);
+        jdbc.update("update refresh_families set expires_at=now() where user_id=(select id from users where email=?)", sender);
+        refresh(result.getResponse().getCookie("wallet_refresh")).andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/wallet").header("X-Wallet", "1").header("Authorization", bearer(result) + "bad"))
+                .andExpect(status().isUnauthorized());
+        authenticate(sender, "wrong").andExpect(status().isUnauthorized());
     }
 
     private ResultActions send(String amount) throws Exception {
-        return mvc.perform(post("/api/transfers").with(httpBasic(sender, PASSWORD))
+        return mvc.perform(post("/api/transfers").header("Authorization", bearer(login(sender)))
                 .header("X-Wallet", "1").header("Idempotency-Key", key)
                 .contentType("application/json").content("""
                         {"recipientEmail":"%s","amount":%s}
@@ -105,11 +164,11 @@ class WalletIntegrationTest {
         register(sender);
         assertTrue(jdbc.queryForObject("select password_hash from users where email=?", String.class, sender)
                 .startsWith("$argon2id$"));
-        mvc.perform(get("/api/wallet").with(httpBasic(sender, PASSWORD))).andExpect(status().isForbidden());
+        mvc.perform(get("/api/wallet").header("Authorization", bearer(login(sender)))).andExpect(status().isForbidden());
         mvc.perform(get("/api/wallet").header("X-Wallet", "1")).andExpect(status().isUnauthorized());
-        mvc.perform(get("/api/wallet").header("X-Wallet", "1").with(httpBasic(sender, "wrong")))
-                .andExpect(status().isUnauthorized());
         mvc.perform(get("/api/wallet").header("X-Wallet", "1").with(httpBasic(sender, PASSWORD)))
+                .andExpect(status().isUnauthorized());
+        mvc.perform(get("/api/wallet").header("X-Wallet", "1").header("Authorization", bearer(login(sender))))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.balance").value(10000))
                 .andExpect(jsonPath("$.email").value(sender));
     }
@@ -125,7 +184,7 @@ class WalletIntegrationTest {
         send("500").andExpect(status().isConflict());
         assertEquals(0, balance(from));
         assertEquals(20000, balance(to));
-        mvc.perform(get("/api/transactions").header("X-Wallet", "1").with(httpBasic(recipient, PASSWORD)))
+        mvc.perform(get("/api/transactions").header("X-Wallet", "1").header("Authorization", bearer(login(recipient))))
                 .andExpect(status().isOk()).andExpect(jsonPath("$.length()").value(2))
                 .andExpect(jsonPath("$[0].senderId").value(from.toString()));
         assertEquals(List.of(-10000L, 10000L), jdbc.queryForList("""
