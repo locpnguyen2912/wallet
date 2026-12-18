@@ -1,0 +1,18 @@
+/* nexxo-fp: 48955c9f */
+@import "tailwindcss";
+
+@layer base {
+  body { background: #f3f5f1; color: #142f2b; font-family: "Segoe UI", sans-serif; }
+  h1 { @apply text-3xl font-semibold tracking-tight; }
+  h2 { @apply text-xl font-semibold tracking-tight; }
+  label { @apply block text-sm font-medium; }
+  input { @apply mt-2 w-full rounded-xl border border-[#cdd6d2] bg-white p-3.5 text-base font-normal; }
+  button { @apply inline-flex items-center justify-center gap-2 text-sm font-semibold cursor-pointer hover:opacity-75 disabled:cursor-default disabled:opacity-45; }
+  :focus-visible { outline: 3px solid #268b78; outline-offset: 2px; }
+}
+@layer components {
+  .panel { @apply rounded-3xl bg-white p-6 sm:p-8 border border-black/5; }
+  .primary { @apply bg-[#123d36] text-white w-full p-4 rounded-xl; }
+  .hero { @apply relative overflow-hidden bg-[#103a34] text-white rounded-3xl p-8; }
+  .hero svg.art { position: absolute; right: -15%; bottom: -10%; width: 100%; max-height: 95%; pointer-events:none; }
+}

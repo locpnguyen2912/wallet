@@ -1,0 +1,197 @@
+// nexxo-fp: 687549bb
+import { useEffect, useState, useRef, type FormEvent } from "react"
+import { createRoot } from "react-dom/client"
+import { ArrowDownLeft, ArrowUpRight, ArrowRight, LogOut, Layers, RefreshCw } from "lucide-react"
+import "./style.css"
+
+type Wallet = { id: string; email: string; balance: number }
+type Transfer = { id: string; senderId: string; recipientId: string; amount: number; createdAt: string }
+type Session = { wallet: Wallet; authorization: string }
+const money = (amount: number) => (amount / 100).toLocaleString("en-US", { style: "currency", currency: "USD" })
+
+async function api<T>(path: string, authorization = "", body?: object, key?: string): Promise<T> {
+  const result = await fetch("/api/" + path, {
+    method: body ? "POST" : "GET",
+    headers: {
+      "X-Wallet": "1",
+      ...(authorization && { Authorization: authorization }),
+      ...(body && { "Content-Type": "application/json" }),
+      ...(key && { "Idempotency-Key": key }),
+    },
+    body: JSON.stringify(body),
+  })
+  if (!result.ok) {
+    const error = await result.json().catch(() => null)
+    throw new Error(error?.message || (result.status === 401 ? "Check your email and password." : "Request failed. Try again."))
+  }
+  return result.status === 201 ? undefined as T : result.json()
+}
+
+function Waves() {
+  return <svg className="art" viewBox="0 0 500 320" fill="none" stroke="#92ffd0" aria-hidden="true">
+    {Array.from({length: 42}, (_, i) => <path key={i}
+      d={`M0 ${260+i*3} C 200 ${400-i*3}, 310 ${40+i*6}, 530 ${i*7}`} />)}
+  </svg>
+}
+
+function Brand() {
+  return <div className="flex gap-2 items-center font-bold text-2xl tracking-tight"><Layers/>Nexxo</div>
+}
+
+function Access({ enter }: { enter: (session: Session) => void }) {
+  const [signup, setSignup] = useState(false)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  async function submit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const data = new FormData(event.currentTarget)
+    const email = String(data.get("email")).trim().toLowerCase()
+    const password = String(data.get("password"))
+    const authorization = "Basic " + btoa(String.fromCharCode(...new TextEncoder().encode(email + ":" + password)))
+    setBusy(true)
+    setError("")
+    try {
+      if (signup) {
+        await api("register", "", {email, password})
+        setSignup(false)
+      }
+      enter({ authorization, wallet: await api<Wallet>("wallet", authorization) })
+    } catch (e) { setError((e as Error).message) }
+    finally { setBusy(false) }
+  }
+  return <main className="min-h-svh grid place-items-center p-4 sm:p-8">
+    <div className="grid md:grid-cols-2 w-full max-w-5xl gap-3">
+      <section className="hero md:p-12">
+        <Brand/>
+        <div className="relative z-10 md:mt-24 mt-6 text-3xl md:text-6xl font-medium tracking-tight leading-[1.1]">
+          Your money.<br/><span className="text-[#92ffd0]">In motion.</span>
+        </div>
+        <Waves/>
+      </section>
+      <form onSubmit={submit} className="panel md:p-14 space-y-6">
+        <h1>{signup ? "Create your wallet" : "Welcome back"}</h1>
+        <p className="text-slate-600">{signup ? "Start with $100 in demo funds." : "Sign in to your Nexxo wallet."}</p>
+        <label>Email address<input name="email" type="email" autoComplete="email" required placeholder="you@example.com" maxLength={254}/></label>
+        <label>Password<input name="password" type="password" autoComplete={signup ? "new-password" : "current-password"} required minLength={10} maxLength={100} placeholder="At least 10 characters"/></label>
+        {error && <p role="alert" className="text-red-700">{error}</p>}
+        <button disabled={busy} className="primary">{signup ? "Create wallet" : "Sign in"}<ArrowRight size={18}/></button>
+        <button disabled={busy} className="w-full underline underline-offset-4" type="button" onClick={() => { setSignup(!signup); setError("") }}>
+          {signup ? "Already registered? Sign in" : "Create a demo wallet"}
+        </button>
+      </form>
+    </div>
+  </main>
+}
+
+function Dashboard({ session, logout }: {session: Session; logout: () => void}) {
+  const {authorization} = session
+  const [wallet, setWallet] = useState(session.wallet)
+  const [rows, setRows] = useState<Transfer[]>([])
+  const [page, setPage] = useState(0)
+  const [busy, setBusy] = useState(false)
+  const [error, setError] = useState("")
+  const [notice, setNotice] = useState("")
+  const attempts = useRef(new Map<string,string>())
+
+  async function refresh(next: number) {
+    setBusy(true)
+    setError("")
+    try {
+      const [updated, history] = await Promise.all([
+        api<Wallet>("wallet", authorization),
+        api<Transfer[]>("transactions?page=" + next, authorization)
+      ])
+      setWallet(updated)
+      setRows(history)
+      setPage(next)
+    } catch { setError("Could not update balance and activity. Refresh to try again.") }
+    finally { setBusy(false) }
+  }
+  useEffect(() => { void refresh(0) }, [])
+
+  async function send(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault()
+    const form = event.currentTarget
+    const data = new FormData(form)
+    const recipientEmail = String(data.get("recipient")).trim().toLowerCase()
+    const [whole, fraction = ""] = String(data.get("amount")).split(".")
+    const amount = Number(whole)*100 + Number(fraction.padEnd(2, "0"))
+    setNotice("")
+    setError("")
+    if (!Number.isSafeInteger(amount) || amount < 1 || amount > 100000000) {
+      setError("Enter an amount between $0.01 and $1,000,000.")
+      return
+    }
+    setBusy(true)
+    const payload = {recipientEmail, amount}
+    const signature = JSON.stringify(payload)
+    try {
+      const key = attempts.current.get(signature) ?? crypto.randomUUID()
+      attempts.current.set(signature, key)
+      await api<Transfer>("transfers", authorization, payload, key)
+      attempts.current.delete(signature)
+      setNotice(`Sent ${money(amount)} to ${recipientEmail}.`)
+      form.reset()
+      await refresh(0)
+    } catch (e) { setError((e as Error).message + " Retry with the same details to reuse this request.") }
+    finally { setBusy(false) }
+  }
+
+  return <main className="max-w-6xl mx-auto p-4 sm:p-8">
+    <header className="flex items-center justify-between gap-4 pb-8">
+      <Brand/><span className="ml-auto hidden sm:block truncate">{wallet.email}</span>
+      <button disabled={busy} onClick={logout}><LogOut size={17}/> Sign out</button>
+    </header>
+    <div className="grid md:grid-cols-[1fr_22rem] gap-5 items-start">
+      <section className="hero min-h-56">
+        <Waves/>
+        <div className="relative">
+          <p>Available balance · USD</p>
+          <h1 className="mt-3 text-4xl sm:text-5xl break-all">{money(wallet.balance)}</h1>
+          <p className="mt-10 text-sm text-[#92ffd0] break-all">{wallet.email}</p>
+        </div>
+      </section>
+      <form className="panel space-y-5 md:row-span-2" onSubmit={send}>
+        <h2>Send money</h2>
+        <label>Recipient email<input disabled={busy} type="email" name="recipient" placeholder="name@example.com" required maxLength={254}/></label>
+        <label>Amount (USD)<input disabled={busy} name="amount" inputMode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="Enter dollars with up to two decimal places" required placeholder="0.00"/></label>
+        <button className="primary" disabled={busy}>Send money <ArrowUpRight size={18}/></button>
+        {notice && <p className="text-emerald-800 break-words" role="status">{notice}</p>}
+        {error && <p className="text-red-700" role="alert">{error}</p>}
+      </form>
+      <section className="panel">
+        <div className="flex justify-between mb-4">
+          <h2>Activity</h2>
+          <button disabled={busy} onClick={() => refresh(0)}><RefreshCw size={16}/> Refresh</button>
+        </div>
+        {rows.map(row => {
+          const sent = row.senderId === wallet.id
+          const grant = row.senderId === "00000000-0000-0000-0000-000000000000"
+          const other = sent ? row.recipientId : row.senderId
+          return <details key={row.id} className="border-t border-black/10 py-4">
+            <summary className="flex items-center cursor-pointer gap-3">
+              <span className="bg-[#e6f3eb] p-2 rounded-full hidden sm:block">{sent ? <ArrowUpRight/> : <ArrowDownLeft/>}</span>
+              <span className="font-semibold">{grant ? "Opening credit" : sent ? "Sent" : "Received"}
+                <time className="block text-xs font-normal text-slate-600">{new Date(row.createdAt).toLocaleString()}</time>
+              </span>
+              <strong className={`ml-auto ${sent ? "" : "text-emerald-700"}`}>{sent ? "−" : "+"}{money(row.amount)}</strong>
+            </summary>
+            <p className="mt-3 break-all text-sm">Account · {other}<br/>Transfer · {row.id}</p>
+          </details>
+        })}
+        {!busy && rows.length === 0 && <p>No activity to show.</p>}
+        <div className="flex justify-between mt-4">
+          <button disabled={busy || !page} onClick={() => refresh(page-1)}>Newer</button>
+          <button disabled={busy || rows.length < 20} onClick={() => refresh(page+1)}>Older</button>
+        </div>
+      </section>
+    </div>
+  </main>
+}
+
+function App() {
+  const [session, setSession] = useState<Session>()
+  return session ? <Dashboard session={session} logout={() => setSession(undefined)}/> : <Access enter={setSession}/>
+}
+
+createRoot(document.getElementById("root")!).render(<App/>)
