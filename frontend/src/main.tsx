@@ -2,6 +2,7 @@
 import { useEffect, useState, useRef, type FormEvent } from "react"
 import { createRoot } from "react-dom/client"
 import { ArrowDownLeft, ArrowUpRight, ChevronDown, ArrowRight, LogOut, Layers, RefreshCw } from "lucide-react"
+import { formatInput, parseCents } from "./amount"
 import "./style.css"
 
 type Wallet = { id: string; email: string; balance: number }
@@ -152,8 +153,7 @@ function Dashboard({ session, logout }: {session: Session; logout: () => void}) 
     const form = event.currentTarget
     const data = new FormData(form)
     const recipientEmail = String(data.get("recipient")).trim().toLowerCase()
-    const [whole, fraction = ""] = String(data.get("amount")).split(".")
-    const amount = Number(whole)*100 + Number(fraction.padEnd(2, "0"))
+    const amount = parseCents(String(data.get("amount")))
     setNotice("")
     setError("")
     if (!Number.isSafeInteger(amount) || amount < 1 || amount > 100000000) {
@@ -192,7 +192,24 @@ function Dashboard({ session, logout }: {session: Session; logout: () => void}) 
       <form className="panel space-y-5 md:row-span-2" onSubmit={send}>
         <h2>Send money</h2>
         <label>Recipient email<input disabled={busy} type="email" name="recipient" placeholder="name@example.com" required maxLength={254}/></label>
-        <label>Amount (USD)<input disabled={busy} name="amount" inputMode="decimal" pattern="[0-9]+([.][0-9]{1,2})?" title="Enter dollars with up to two decimal places" required placeholder="0.00"/></label>
+        <label>Amount (USD)
+          <input disabled={busy} name="amount" inputMode="decimal" required placeholder="0.00"
+            pattern="([0-9]+|[0-9]{1,3}(,[0-9]{3})+)([.][0-9]{1,2})?"
+            title="Enter dollars with up to two decimal places, e.g. 10,000.50"
+            onBeforeInput={event => {
+              if (event.data === ",") event.preventDefault()
+            }}
+            onInput={event => {
+              const field = event.currentTarget
+              const edit = event.nativeEvent as InputEvent
+              if (edit.isComposing) return
+              const result = formatInput(field.value, field.selectionStart ?? field.value.length, edit.inputType ?? "")
+              if (result) {
+                field.value = result.text
+                field.setSelectionRange(result.position, result.position)
+              }
+            }}/>
+        </label>
         <button className="primary" disabled={busy}>Send money <ArrowUpRight size={18}/></button>
         {notice && <p className="text-emerald-800 break-words" role="status">{notice}</p>}
         {error && <p className="text-red-700" role="alert">{error}</p>}
