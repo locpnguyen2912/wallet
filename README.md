@@ -1,6 +1,8 @@
 <!-- nexxo-fp: 21fdca09 -->
 # Wallet
 
+[Open the live demo](https://wallet-production-d133a5fe.up.railway.app). Use a unique demo password and simulated funds only.
+
 Transfer simulated US dollars between accounts and inspect a double-entry journal through a React dashboard. Each new account receives $100.00 from a demo treasury. Registration is unrestricted, so these credits must never be redeemable.
 
 ## Run locally
@@ -60,6 +62,10 @@ Use JDK 17, Maven 3.9, Node 22 and Docker. Run `mvn verify` for JUnit 5 and Mock
 
 For separate development servers provide PostgreSQL at jdbc:postgresql://localhost:5432/wallet with user and password wallet or override DB_URL, DB_USER and DB_PASSWORD. Run `mvn spring-boot:run` and, from frontend, `npm ci` then `npm run dev`. Vite proxies /api to port 8080. GitHub Actions runs Maven verification, the frontend type check and production build, then checks Compose startup and health. Browser end-to-end automation is outside scope.
 
+## Railway deployment
+
+Railway builds main using railway.toml and Dockerfile.railway. Spring Boot serves the React build and API on the same origin using PORT. The demo uses one app replica and a separate PostgreSQL volume. DB_URL uses the private PostgreSQL host with a JDBC URL, and DB_USER and DB_PASSWORD reference the database service variables. HTTPS cookies are required and Swagger is disabled on this image. As in local development, the demo generates a signing key on startup. Set a stable JWT_SECRET before scaling to multiple replicas.
+
 ## Single-host deployment
 
 On a host with a TLS reverse proxy targeting 127.0.0.1:8080, supply JWT_SECRET (32 random bytes encoded as standard Base64) and a strong DB_PASSWORD from a secret manager **before the first database initialization**. Changing the environment later does not rotate a persisted PostgreSQL password. Deploy a reviewed revision after CI passes.
@@ -68,10 +74,10 @@ On a host with a TLS reverse proxy targeting 127.0.0.1:8080, supply JWT_SECRET (
 docker compose -f compose.yaml -f deploy.yaml up --build -d --wait
 ```
 
-The override requires the password, enables restart policies and disables public API documentation. Only nginx binds a host port. Deployment is manual. No external host or credentials were provided. Back up the database before migrations. Real-money operation would also require, among other controls, least-privilege runtime database credentials separate from migration ownership, rate limiting, verified identities, monitoring and tested recovery.
+The override requires the password, enables restart policies and disables public API documentation. Only nginx binds a host port. Deployment is manual. Back up the database before migrations. Real-money operation would also require, among other controls, least-privilege runtime database credentials separate from migration ownership, rate limiting, verified identities, monitoring and tested recovery.
 
 ## Human input and agent work
 
-The requester supplied the assignment, technology choices, starter workspace and AGENTS.md rules. No manual implementation edits or deployment actions by a human were reported to the operations agent. The coordinator scheduled six roles in overlapping waves with a maximum of three concurrent subagents. Each role records its own work and checks in [agent-log](agent-log). CI instructions describe intended checks and do not certify a passing run.
+The requester supplied the assignment, technology choices, starter workspace and AGENTS.md rules. The requester reported a browser login issue, chose stateless JWTs with rotating refresh tokens after reviewing the session approach, and connected Railway for deployment. The coordinator scheduled six roles in overlapping waves with a maximum of three concurrent subagents. Each role records its own work and checks in [agent-log](agent-log). CI instructions describe intended checks and do not certify a passing run.
 
 [MIT license](LICENSE.md).
